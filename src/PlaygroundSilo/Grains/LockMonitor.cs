@@ -31,7 +31,7 @@ public class LockMonitor: Grain, ILockMonitor
         return Task.CompletedTask;
     }
     
-    private async Task ResumeOrSubscribe(IAsyncStream<LockEvent> stream, Func<LockEvent, StreamSequenceToken, Task> callback)
+    private async Task ResumeOrSubscribe(IAsyncStream<LockEvent> stream, Func<LockEvent, StreamSequenceToken?, Task> callback)
     {
         var existing = await stream.GetAllSubscriptionHandles();
         if (existing.Count > 0)
