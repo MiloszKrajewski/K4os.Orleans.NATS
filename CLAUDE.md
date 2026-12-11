@@ -18,7 +18,7 @@ dotnet test src/K4os.Orleans.NATS.Tests --filter "FullyQualifiedName~Distributed
 
 Tests spin up a real NATS server via **Testcontainers** (Docker required). No mocking of the NATS connection.
 
-Package management uses **Paket**, not NuGet central package management. Add or update packages with `paket add` / `paket update`.
+Packages are plain `PackageReference` items with inline versions in each csproj (no Paket, no central package management). Update them with `dotnet tool run dotnet-outdated -u` (or `dotnet dotnet-outdated`).
 
 ## Project Structure
 
@@ -30,8 +30,8 @@ Each project is an independent Orleans provider backed by NATS:
 | `K4os.Orleans.Clustering.NATS` | Active (WIP) | Membership table implementation |
 | `K4os.Orleans.Persistence.NATS` | Active | `IGrainStorage` via NATS KeyValue store |
 | `K4os.Orleans.Streaming.NATS` | Active | NATS JetStream-based streaming adapter |
-| `K4os.Orleans.GrainDirectory.NATS` | Stub | Grain location service (not implemented) |
-| `K4os.Orleans.Reminders.NATS` | Stub | Reminder service (not implemented) |
+| `K4os.Orleans.GrainDirectory.NATS` | Parked | Grain location service. Not implemented: easy to build, but Orleans' built-in in-memory directory works well, so not needed yet. |
+| `K4os.Orleans.Reminders.NATS` | Parked | Reminder service. Not implemented and not to be released: NATS does not fit what Orleans expects from reminders. Kept in the repo only. |
 | `K4os.Orleans.NATS.Tests` | Tests | xUnit integration tests |
 | `PlaygroundSilo` | Demo | Example silo using all components together |
 
