@@ -1,9 +1,13 @@
 ﻿<Project Sdk="Microsoft.NET.Sdk">
 
   <PropertyGroup>
-    <TargetFramework>net8.0</TargetFramework>
+    <TargetFramework>net10.0</TargetFramework>
     <ImplicitUsings>enable</ImplicitUsings>
+    <IsPackable>true</IsPackable>
+    <IsPublic>true</IsPublic>
   </PropertyGroup>
+
+  <Import Condition=" '$(IsPublic)' == 'true' " Project="$(PublicAssemblyProps)"/>
 
   <ItemGroup>
     <InternalsVisibleTo Include="K4os.Orleans.NATS.Tests"/>
@@ -16,12 +20,12 @@
   </ItemGroup>
 
   <ItemGroup>
-    <PackageReference Include="Microsoft.Orleans.Server" Version="9.2.1"/>
-    <PackageReference Include="NATS.Client.KeyValueStore" Version="2.8.0"/>
+    <PackageReference Include="Microsoft.Orleans.Server" Version="10.4.2"/>
+    <PackageReference Include="NATS.Client.KeyValueStore" Version="3.4.1"/>
   </ItemGroup>
 
   <ItemGroup>
-    <ProjectReference Include="..\K4os.Orleans.NATS\K4os.Orleans.NATS.csproj" />
+    <ProjectReference Include="..\K4os.Orleans.NATS\K4os.Orleans.NATS.csproj"/>
   </ItemGroup>
 
 </Project>

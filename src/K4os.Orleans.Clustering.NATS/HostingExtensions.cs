@@ -7,8 +7,14 @@ using Orleans.Configuration;
 // ReSharper disable once CheckNamespace
 namespace Orleans.Hosting;
 
+/// <summary>Registration of NATS membership table.</summary>
 public static partial class NatsClusteringHostingExtensions
 {
+    /// <summary>Registers NATS membership table.</summary>
+    /// <param name="services">Service collection.</param>
+    /// <param name="name">Provider name.</param>
+    /// <param name="configurationBuilder">Options configuration.</param>
+    /// <returns>Service collection.</returns>
     public static IServiceCollection AddNatsClustering(
         this IServiceCollection services,
         string name,

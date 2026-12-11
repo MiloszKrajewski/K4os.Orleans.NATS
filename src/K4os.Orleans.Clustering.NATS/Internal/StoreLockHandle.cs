@@ -20,7 +20,9 @@ internal class StoreLockHandle: IAsyncDisposable, IDisposable
         _revision = revision;
         _renewInterval = renewInterval;
         _retryInterval = DefaultRetryInterval.NotMoreThan(renewInterval);
-        _loop = Task.Run(KeepAliveLoop, _cts.Token);
+        // token is deliberately NOT passed to Task.Run: if handle is disposed before the loop
+        // gets scheduled, the loop still needs to run to release the lock (it checks the token itself)
+        _loop = Task.Run(KeepAliveLoop);
     }
 
     private async Task KeepAliveLoop()

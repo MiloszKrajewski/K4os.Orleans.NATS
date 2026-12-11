@@ -14,7 +14,8 @@ internal class StoreLock: IDisposable
     private readonly CancellationTokenSource _cts;
     
     
-    private readonly object _sync = new();
+    private readonly Lock _sync = new();
+    private volatile bool _validated;
     private TaskCompletionSource? _wait = new();
     private readonly TimeSpan _holdDuration;
     private readonly TimeSpan _renewInterval;
@@ -75,9 +76,18 @@ internal class StoreLock: IDisposable
     public async Task<StoreLockHandle> Acquire(CancellationToken token)
     {
         using var cts = CancellationTokenSource.CreateLinkedTokenSource(_cts.Token, token);
+        await EnsureBucketIsValid(cts.Token);
         return await TryAcquireOnce(cts.Token) ?? await AcquireLoop(cts.Token);
     }
     
+    // lock is a TTL entry, so bucket needs to support per-key TTL (checked once, on first use)
+    private async Task EnsureBucketIsValid(CancellationToken token)
+    {
+        if (_validated) return;
+        await KvTtlValidation.EnsureTtlSupportAsync(_store, token);
+        _validated = true;
+    }
+
     private async Task<StoreLockHandle?> TryAcquireOnce(CancellationToken token)
     {
         var attempt = await _store.TryCreateAsync(_key, Now, _holdDuration, Serializer, token);

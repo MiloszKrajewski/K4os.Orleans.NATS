@@ -6,10 +6,11 @@ using NATS.Client.Core;
 using NATS.Client.JetStream;
 using NATS.Client.KeyValueStore;
 using Orleans.Configuration;
-using Orleans.Runtime;
 
 namespace K4os.Orleans.Clustering.NATS;
 
+/// <summary>Orleans membership table stored in NATS KV bucket.</summary>
+/// <remarks>Requires NATS Server 2.11+ (per-key TTL). Bucket keeps a single revision per key.</remarks>
 public class NatsMembershipTable : IMembershipTable, ILifecycleParticipant<ISiloLifecycle>, IDisposable
 {
     private static readonly NatsSystemJsonSerializer<MembershipDirectory> DirectorySerializer = new();
@@ -35,6 +36,11 @@ public class NatsMembershipTable : IMembershipTable, ILifecycleParticipant<ISilo
     private ulong _myGuidRevision;
     private ulong _myAliveRevision;
 
+    /// <summary>Creates membership table.</summary>
+    /// <param name="clusterOptions">Cluster options.</param>
+    /// <param name="options">Clustering options.</param>
+    /// <param name="localSiloDetails">Details of local silo.</param>
+    /// <param name="kvContext">Optional KV context, used when options do not provide a connector.</param>
     public NatsMembershipTable(
         IOptions<ClusterOptions> clusterOptions,
         NatsClusteringOptions options,
@@ -58,6 +64,7 @@ public class NatsMembershipTable : IMembershipTable, ILifecycleParticipant<ISilo
 
     private INatsKVStore Store => _store ?? throw new InvalidOperationException("Membership store not initialized");
 
+    /// <inheritdoc/>
     public void Participate(ISiloLifecycle lifecycle) =>
         lifecycle.Subscribe(
             OptionFormattingUtilities.Name<NatsMembershipTable>(_clusterId),
@@ -73,10 +80,19 @@ public class NatsMembershipTable : IMembershipTable, ILifecycleParticipant<ISilo
     private async Task Close(CancellationToken token = default)
     {
         await _cts.CancelAsync();
-        if (_refreshTask is not null)
-            try { await _refreshTask; } catch { }
+        if (_refreshTask is null) return;
+
+        try
+        {
+            await _refreshTask;
+        }
+        catch
+        {
+            // ignored
+        }
     }
 
+    /// <summary>Stops background refresh.</summary>
     public void Dispose() => _cts.Cancel();
 
     private async Task EnsureStore(CancellationToken token = default)
@@ -91,8 +107,15 @@ public class NatsMembershipTable : IMembershipTable, ILifecycleParticipant<ISilo
             Description = $"Orleans Membership for service '{_serviceId}'",
             Storage = NatsKVStorageType.File,
             History = 1,
+            // History = 1 is mandatory for per-key TTL: with more revisions, expiry of the newest
+            // one would reveal the previous (stale) silo entry.
+            // LimitMarkerTTL > 0 is what enables AllowMsgTTL (Nats-TTL header, NATS Server 2.11+),
+            // which silo entries rely on.
+            LimitMarkerTTL = TimeSpan.FromMinutes(5),
         };
-        return await _kvContext.CreateOrUpdateStoreAsync(config, token);
+        var store = await _kvContext.CreateOrUpdateStoreAsync(config, token);
+        await KvTtlValidation.EnsureTtlSupportAsync(store, token);
+        return store;
     }
 
     private async Task RefreshLoop()
@@ -133,6 +156,8 @@ public class NatsMembershipTable : IMembershipTable, ILifecycleParticipant<ISilo
             lock (_sync) { _myGuidRevision = result.Value; }
     }
 
+    /// <inheritdoc/>
+    /// <exception cref="InvalidOperationException">Thrown when bucket does not support per-key TTL.</exception>
     public async Task InitializeMembershipTable(bool tryInitTableVersion)
     {
         var token = _cts.Token;
@@ -154,6 +179,7 @@ public class NatsMembershipTable : IMembershipTable, ILifecycleParticipant<ISilo
         return (result.Value.Value, result.Value.Revision);
     }
 
+    /// <inheritdoc/>
     public async Task<MembershipTableData> ReadAll()
     {
         var token = _cts.Token;
@@ -214,6 +240,7 @@ public class NatsMembershipTable : IMembershipTable, ILifecycleParticipant<ISilo
         return retryEntry is null ? null : await FetchMember(retryEntry, token);
     }
 
+    /// <inheritdoc/>
     public async Task<MembershipTableData> ReadRow(SiloAddress key)
     {
         var token = _cts.Token;
@@ -234,6 +261,7 @@ public class NatsMembershipTable : IMembershipTable, ILifecycleParticipant<ISilo
         return new MembershipTableData(members, version);
     }
 
+    /// <inheritdoc/>
     public async Task<bool> InsertRow(MembershipEntry entry, TableVersion tableVersion)
     {
         var token = _cts.Token;
@@ -273,6 +301,7 @@ public class NatsMembershipTable : IMembershipTable, ILifecycleParticipant<ISilo
         return true;
     }
 
+    /// <inheritdoc/>
     public async Task<bool> UpdateRow(MembershipEntry entry, string etag, TableVersion tableVersion)
     {
         var token = _cts.Token;
@@ -320,6 +349,7 @@ public class NatsMembershipTable : IMembershipTable, ILifecycleParticipant<ISilo
         return true;
     }
 
+    /// <inheritdoc/>
     public async Task UpdateIAmAlive(MembershipEntry entry)
     {
         var token = _cts.Token;
@@ -336,6 +366,7 @@ public class NatsMembershipTable : IMembershipTable, ILifecycleParticipant<ISilo
         if (result.Success) _myAliveRevision = result.Value;
     }
 
+    /// <inheritdoc/>
     public async Task CleanupDefunctSiloEntries(DateTimeOffset beforeDate)
     {
         var token = _cts.Token;
@@ -409,6 +440,7 @@ public class NatsMembershipTable : IMembershipTable, ILifecycleParticipant<ISilo
             await TryDeleteKey(key, token);
     }
 
+    /// <inheritdoc/>
     public async Task DeleteMembershipTableEntries(string clusterId)
     {
         var token = _cts.Token;
