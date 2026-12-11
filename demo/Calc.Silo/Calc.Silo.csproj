@@ -1,0 +1,23 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <OutputType>Exe</OutputType>
+    <ImplicitUsings>enable</ImplicitUsings>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.Orleans.Server" Version="10.4.2"/>
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\Calc.Contracts\Calc.Contracts.csproj"/>
+    <ProjectReference Include="..\..\src\K4os.Orleans.Streaming.NATS.Silo\K4os.Orleans.Streaming.NATS.Silo.csproj"/>
+    <ProjectReference Include="..\Shared\Configuration\Demo.Configuration.csproj"/>
+  </ItemGroup>
+
+  <ItemGroup>
+    <Content Include="appsettings.json" CopyToOutputDirectory="PreserveNewest"/>
+  </ItemGroup>
+
+</Project>

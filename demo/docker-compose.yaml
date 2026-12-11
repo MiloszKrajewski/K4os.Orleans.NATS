@@ -1,0 +1,57 @@
+# Run from this folder:  docker compose up --build --scale api=3
+name: calc-demo
+
+x-silo: &silo
+  build:
+    context: ..
+    dockerfile: demo/Dockerfile
+    args: { PROJECT: Calc.Silo }
+  depends_on:
+    nats: { condition: service_healthy }
+  environment:
+    Silo__Nats__Url: nats://nats:4222
+    Silo__Cluster__ClusterId: demo
+    Silo__Cluster__ServiceId: calc
+    Silo__Cluster__KeepAliveInterval: "00:00:05"
+    Silo__Cluster__KeepAliveTimeout: "00:00:15"
+
+services:
+  nats:
+    image: nats:2.11-alpine
+    command: ["-js", "-sd", "/data", "-m", "8222"]
+    ports:
+      - "127.0.0.1:8222:8222"
+      - "4222:4222"
+    healthcheck:
+      test: ["CMD", "wget", "-q", "--spider", "http://localhost:8222/healthz"]
+      interval: 2s
+      timeout: 2s
+      retries: 15
+
+  silo-1: *silo
+  silo-2: *silo
+  silo-3: *silo
+
+  api:
+    build:
+      context: ..
+      dockerfile: demo/Dockerfile
+      args: { PROJECT: Calc.Api }
+    depends_on:
+      nats: { condition: service_healthy }
+      silo-1: { condition: service_started }
+    environment:
+      ASPNETCORE_URLS: http://+:8080
+      Client__Nats__Url: nats://nats:4222
+      Client__Cluster__ClusterId: demo
+      Client__Cluster__ServiceId: calc
+      Client__GatewayListRefreshPeriod: "00:00:05"
+
+  envoy:
+    image: envoyproxy/envoy:v1.33-latest
+    volumes:
+      - ./envoy.yaml:/etc/envoy/envoy.yaml:ro
+    depends_on: [api]
+    ports:
+      - "8080:8080"
+      - "127.0.0.1:9901:9901"

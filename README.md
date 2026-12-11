@@ -86,3 +86,8 @@ build
 ```
 
 Tests start a real NATS server using Testcontainers, so Docker is required.
+
+# Demo
+
+`demo/` contains a runnable multi-node example (three silos, scalable API, Envoy, all on NATS) started with
+`docker compose up --build --scale api=3`. See [demo/README.md](demo/README.md).

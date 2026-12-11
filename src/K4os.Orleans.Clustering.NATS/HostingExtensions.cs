@@ -1,4 +1,4 @@
-﻿using K4os.Orleans.Clustering.NATS;
+using K4os.Orleans.Clustering.NATS;
 using K4os.Orleans.Clustering.NATS.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Options;

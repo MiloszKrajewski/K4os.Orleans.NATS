@@ -34,6 +34,7 @@ Each project is an independent Orleans provider backed by NATS:
 | `K4os.Orleans.Reminders.NATS` | Parked | Reminder service. Not implemented and not to be released: NATS does not fit what Orleans expects from reminders. Kept in the repo only. |
 | `K4os.Orleans.NATS.Tests` | Tests | xUnit integration tests |
 | `PlaygroundSilo` | Demo | Example silo using all components together |
+| `demo/` | Demo | Docker compose demo: 3 silos, scalable API, Envoy, all on NATS (own `Demo.sln`, outside the main solution) |
 
 `vPrev1`, `vPrev2`, `vPrev3` subdirectories in Clustering are previous iterations kept for reference.
 

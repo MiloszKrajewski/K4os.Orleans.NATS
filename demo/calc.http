@@ -1,0 +1,66 @@
+### Calculator demo requests (VS Code "REST Client" extension, or JetBrains/Visual Studio HTTP client).
+### Start the stack first:  docker compose up --build --scale api=3
+
+@host = http://localhost:8080
+@key = b
+
+### Which API instance answered (repeat to see round robin)
+GET {{host}}/whoami
+
+### Push 5
+POST {{host}}/calc/{{key}}/push
+Content-Type: application/json
+
+5
+
+### Push 3
+POST {{host}}/calc/{{key}}/push
+Content-Type: application/json
+
+3
+
+### Peek (response shows the serving silo)
+GET {{host}}/calc/{{key}}/peek
+
+### Pop
+POST {{host}}/calc/{{key}}/pop
+
+### Add (top two values)
+POST {{host}}/calc/{{key}}/add
+
+### Subtract: deeper value minus top value
+POST {{host}}/calc/{{key}}/sub
+
+### Multiply
+POST {{host}}/calc/{{key}}/mul
+
+### Divide: deeper value divided by top value
+POST {{host}}/calc/{{key}}/div
+
+### Copy top of calculator "a" onto calculator "b"
+POST {{host}}/calc/b/copy/a
+
+### Copy from itself
+POST {{host}}/calc/a/copy/a
+
+### Rejected: pop on an empty calculator -> 400
+POST {{host}}/calc/empty/pop
+
+### Rejected: division by zero -> 400 (stack stays 8, 0)
+POST {{host}}/calc/zero/push
+Content-Type: application/json
+
+8
+
+###
+POST {{host}}/calc/zero/push
+Content-Type: application/json
+
+0
+
+###
+POST {{host}}/calc/zero/div
+
+### Server-sent events of calculator "a" (keep open, run pushes from another tab)
+GET {{host}}/calc/{{key}}/events
+Accept: text/event-stream

@@ -1,0 +1,19 @@
+<Project Sdk="Microsoft.NET.Sdk.Web">
+
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <OutputType>Exe</OutputType>
+    <ImplicitUsings>enable</ImplicitUsings>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.Orleans.Client" Version="10.4.2"/>
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\Calc.Contracts\Calc.Contracts.csproj"/>
+    <ProjectReference Include="..\Shared\Configuration\Demo.Configuration.csproj"/>
+    <ProjectReference Include="..\..\src\K4os.Orleans.Streaming.NATS.Client\K4os.Orleans.Streaming.NATS.Client.csproj"/>
+  </ItemGroup>
+
+</Project>
