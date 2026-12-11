@@ -13,6 +13,7 @@
 
   <ItemGroup>
     <ProjectReference Include="..\..\..\src\K4os.Orleans.Clustering.NATS\K4os.Orleans.Clustering.NATS.csproj"/>
+    <ProjectReference Include="..\..\..\src\K4os.Orleans.GrainDirectory.NATS\K4os.Orleans.GrainDirectory.NATS.csproj"/>
     <ProjectReference Include="..\..\..\src\K4os.Orleans.Persistence.NATS\K4os.Orleans.Persistence.NATS.csproj"/>
     <ProjectReference Include="..\..\..\src\K4os.Orleans.Streaming.NATS\K4os.Orleans.Streaming.NATS.csproj"/>
   </ItemGroup>

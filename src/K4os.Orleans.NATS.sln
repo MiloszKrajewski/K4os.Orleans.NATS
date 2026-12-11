@@ -46,8 +46,6 @@ Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "K4os.Orleans.Reminders.NATS
 EndProject
 Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "K4os.Orleans.NATS", "K4os.Orleans.NATS\K4os.Orleans.NATS.csproj", "{92FF702A-AFF8-475E-985D-8D359F365F62}"
 EndProject
-Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "PlaygroundSilo", "PlaygroundSilo\PlaygroundSilo.csproj", "{A2C7A1F7-0B7B-4B88-9B49-D8A681EF6A14}"
-EndProject
 Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "K4os.Orleans.Streaming.NATS.Silo", "K4os.Orleans.Streaming.NATS.Silo\K4os.Orleans.Streaming.NATS.Silo.csproj", "{1BFBC75C-62E1-45EF-9EB7-84B22BE5F8A4}"
 EndProject
 Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "K4os.Orleans.Streaming.NATS.Client", "K4os.Orleans.Streaming.NATS.Client\K4os.Orleans.Streaming.NATS.Client.csproj", "{F5040E3B-3001-4A3C-BB75-819485D751B2}"
@@ -88,10 +86,6 @@ Global
 		{92FF702A-AFF8-475E-985D-8D359F365F62}.Debug|Any CPU.Build.0 = Debug|Any CPU
 		{92FF702A-AFF8-475E-985D-8D359F365F62}.Release|Any CPU.ActiveCfg = Release|Any CPU
 		{92FF702A-AFF8-475E-985D-8D359F365F62}.Release|Any CPU.Build.0 = Release|Any CPU
-		{A2C7A1F7-0B7B-4B88-9B49-D8A681EF6A14}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
-		{A2C7A1F7-0B7B-4B88-9B49-D8A681EF6A14}.Debug|Any CPU.Build.0 = Debug|Any CPU
-		{A2C7A1F7-0B7B-4B88-9B49-D8A681EF6A14}.Release|Any CPU.ActiveCfg = Release|Any CPU
-		{A2C7A1F7-0B7B-4B88-9B49-D8A681EF6A14}.Release|Any CPU.Build.0 = Release|Any CPU
 		{1BFBC75C-62E1-45EF-9EB7-84B22BE5F8A4}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
 		{1BFBC75C-62E1-45EF-9EB7-84B22BE5F8A4}.Debug|Any CPU.Build.0 = Debug|Any CPU
 		{1BFBC75C-62E1-45EF-9EB7-84B22BE5F8A4}.Release|Any CPU.ActiveCfg = Release|Any CPU

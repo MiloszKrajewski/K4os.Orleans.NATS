@@ -6,6 +6,7 @@
   
   <ItemGroup>
     <ProjectReference Include="..\K4os.Orleans.Clustering.NATS\K4os.Orleans.Clustering.NATS.csproj" />
+    <ProjectReference Include="..\K4os.Orleans.GrainDirectory.NATS\K4os.Orleans.GrainDirectory.NATS.csproj" />
     <ProjectReference Include="..\K4os.Orleans.Persistence.NATS\K4os.Orleans.Persistence.NATS.csproj" />
     <ProjectReference Include="..\K4os.Orleans.Streaming.NATS\K4os.Orleans.Streaming.NATS.csproj" />
     <ProjectReference Include="..\K4os.Orleans.Streaming.NATS.Client\K4os.Orleans.Streaming.NATS.Client.csproj" />

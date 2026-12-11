@@ -1,5 +1,6 @@
 using System.Net;
 using K4os.Orleans.Clustering.NATS.Configuration;
+using K4os.Orleans.GrainDirectory.NATS.Configuration;
 using K4os.Orleans.Persistence.NATS.Configuration;
 using K4os.Orleans.Streaming.NATS.Configuration;
 using Microsoft.Extensions.DependencyInjection;
@@ -78,6 +79,12 @@ public static class OptionsExtensions
     public static NatsClusteringOptions Apply(this NatsClusteringOptions options, ClientConfig? config)
     {
         options.NatsUrl = ResolveUrl(config?.Clustering, config?.Nats);
+        return options;
+    }
+
+    public static NatsGrainDirectoryOptions Apply(this NatsGrainDirectoryOptions options, SiloConfig? config)
+    {
+        options.NatsUrl = ResolveUrl(null, config?.Nats);
         return options;
     }
 

@@ -20,6 +20,15 @@ Tests spin up a real NATS server via **Testcontainers** (Docker required). No mo
 
 Packages are plain `PackageReference` items with inline versions in each csproj (no Paket, no central package management). Update them with `dotnet tool run dotnet-outdated -u` (or `dotnet dotnet-outdated`).
 
+## Third-party sources
+
+Sources of the main libraries used here are mirrored next to this repo in `../ThirdParty` (i.e. `D:\Projects\ThirdParty`). Read them there instead of decompiling or guessing, e.g.:
+
+- `../ThirdParty/nats.net` — NATS.Net client (JetStream, KeyValue: `src/NATS.Client.KeyValueStore`, ...)
+- `../ThirdParty/orleans` — Orleans itself (providers, `IGrainStorage`, membership, streaming)
+
+Other mirrors there (FusionCache, lz4, Serilog sinks, etc.) may also be useful; `ls ../ThirdParty` to see what is available.
+
 ## Project Structure
 
 Each project is an independent Orleans provider backed by NATS:
@@ -30,10 +39,9 @@ Each project is an independent Orleans provider backed by NATS:
 | `K4os.Orleans.Clustering.NATS` | Active (WIP) | Membership table implementation |
 | `K4os.Orleans.Persistence.NATS` | Active | `IGrainStorage` via NATS KeyValue store |
 | `K4os.Orleans.Streaming.NATS` | Active | NATS JetStream-based streaming adapter |
-| `K4os.Orleans.GrainDirectory.NATS` | Parked | Grain location service. Not implemented: easy to build, but Orleans' built-in in-memory directory works well, so not needed yet. |
+| `K4os.Orleans.GrainDirectory.NATS` | Active | `IGrainDirectory` via NATS KeyValue store, with janitor cleaning entries of dead silos. Only worth it when the directory must be persistent or shared outside silos; Orleans' built-in directory stays the default. Background: `doc/research/grain-directory.md` |
 | `K4os.Orleans.Reminders.NATS` | Parked | Reminder service. Not implemented and not to be released: NATS does not fit what Orleans expects from reminders. Kept in the repo only. |
 | `K4os.Orleans.NATS.Tests` | Tests | xUnit integration tests |
-| `PlaygroundSilo` | Demo | Example silo using all components together |
 | `demo/` | Demo | Docker compose demo: 3 silos, scalable API, Envoy, all on NATS (own `Demo.sln`, outside the main solution) |
 
 `vPrev1`, `vPrev2`, `vPrev3` subdirectories in Clustering are previous iterations kept for reference.
@@ -78,3 +86,5 @@ Every provider exposes `AddNats*` extension methods on `IServiceCollection`. Eac
 - Global usings for `System`, `System.Linq`, `System.IO`, `System.Collections.Generic`, `System.Threading`, `System.Threading.Tasks` are active project-wide — do not repeat them.
 - Nullable reference types are enabled everywhere (`<Nullable>enable</Nullable>`).
 - Hosting extension classes live in `namespace Orleans.Hosting` (not the library's own namespace) so they appear alongside Orleans built-ins in IDE auto-complete.
+- Isolate external dependencies (serialization, network, other components) of a method into small private helpers; access fields and constant-like values directly instead of passing them as parameters. Expression-bodied one-liners are fine. Logging is the exception.
+- `[LoggerMessage]` partial methods: parameter names are camelCase (`grainId`), even though the message template uses PascalCase (`{GrainId}`); the names must still match apart from casing. An `Exception` parameter need not appear in the template. Never change the level or template.
