@@ -11,8 +11,7 @@ public class NatsConnectionFixture: IDisposable
 
     public NatsConnectionFixture()
     {
-        var builder = new NatsBuilder()
-            .WithImage("nats:2.11")
+        var builder = new NatsBuilder("nats:2.11")
             .WithPortBinding(4222, true);
         var container = builder.Build();
         container.StartAsync().GetAwaiter().GetResult();

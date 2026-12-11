@@ -43,6 +43,7 @@ public class MembershipTableShould : IClassFixture<NatsConnectionFixture>
         return await _kvContext.CreateOrUpdateStoreAsync(new NatsKVConfig(bucketName) {
             Storage = NatsKVStorageType.File,
             History = 1,
+            LimitMarkerTTL = TimeSpan.FromMinutes(5),
         });
     }
 

@@ -132,6 +132,11 @@ public class DistributedLockShould: IClassFixture<NatsConnectionFixture>
         await @lock.Acquire(CancelEventually());
     }
     
+    // FLAKY: seen failing once (2026-12-11) in a full-solution `dotnet test` run with
+    // TaskCanceledException from StoreLock.AcquireLoop (5s CancelEventually timeout hit,
+    // lock with 3s TTL not acquired in time). Passes when run alone (3s), so likely
+    // timing under parallel test load. If it fails again, record date/context here
+    // and check StoreLock key-expiry watching vs. the 5s timeout.
     [Fact]
     public async Task AcquireLockWhenPreviousOwnerDiesOnLongPoll()
     {
