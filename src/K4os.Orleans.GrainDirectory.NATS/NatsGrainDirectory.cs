@@ -26,6 +26,7 @@ public class NatsGrainDirectory: IGrainDirectory, ILifecycleParticipant<ISiloLif
     private readonly INatsKVContext _kvContext;
     private readonly string _bucketName;
     private readonly CancellationTokenSource _cts = new();
+    private readonly CancellationTokenSource _janitorCts = new();
     private readonly SemaphoreSlim _init = new(1, 1);
 
     private DirectoryStore? _store;
@@ -116,7 +117,7 @@ public class NatsGrainDirectory: IGrainDirectory, ILifecycleParticipant<ISiloLif
 
     private async Task JanitorLoop(DirectoryJanitor janitor)
     {
-        var token = _cts.Token;
+        var token = _janitorCts.Token;
         try
         {
             while (!token.IsCancellationRequested)
@@ -133,10 +134,14 @@ public class NatsGrainDirectory: IGrainDirectory, ILifecycleParticipant<ISiloLif
 
     private async Task StopJanitor(CancellationToken token)
     {
-        await _cts.CancelAsync();
+        await _janitorCts.CancelAsync();
         if (_janitorLoop is { } loop) await loop.WaitAsync(token).ConfigureAwait(false);
     }
 
     /// <inheritdoc />
-    public void Dispose() => _cts.Cancel();
+    public void Dispose()
+    {
+        _janitorCts.Cancel();
+        _cts.Cancel();
+    }
 }

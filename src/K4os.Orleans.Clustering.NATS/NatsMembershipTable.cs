@@ -29,6 +29,7 @@ public class NatsMembershipTable : IMembershipTable, ILifecycleParticipant<ISilo
     private INatsKVStore? _store;
     private MembershipReader? _reader;
     private readonly CancellationTokenSource _cts = new();
+    private readonly CancellationTokenSource _refreshCts = new();
     private Task? _refreshTask;
 
     private readonly object _sync = new();
@@ -76,12 +77,12 @@ public class NatsMembershipTable : IMembershipTable, ILifecycleParticipant<ISilo
     private async Task Init(CancellationToken token = default)
     {
         await EnsureStore(token);
-        _refreshTask = Task.Run(RefreshLoop, _cts.Token);
+        _refreshTask = Task.Run(RefreshLoop, _refreshCts.Token);
     }
 
     private async Task Close(CancellationToken token = default)
     {
-        await _cts.CancelAsync();
+        await _refreshCts.CancelAsync();
         if (_refreshTask is null) return;
 
         try
@@ -95,7 +96,11 @@ public class NatsMembershipTable : IMembershipTable, ILifecycleParticipant<ISilo
     }
 
     /// <summary>Stops background refresh.</summary>
-    public void Dispose() => _cts.Cancel();
+    public void Dispose()
+    {
+        _refreshCts.Cancel();
+        _cts.Cancel();
+    }
 
     private async Task EnsureStore(CancellationToken token = default)
     {
@@ -124,7 +129,7 @@ public class NatsMembershipTable : IMembershipTable, ILifecycleParticipant<ISilo
 
     private async Task RefreshLoop()
     {
-        var token = _cts.Token;
+        var token = _refreshCts.Token;
         try
         {
             while (!token.IsCancellationRequested)
