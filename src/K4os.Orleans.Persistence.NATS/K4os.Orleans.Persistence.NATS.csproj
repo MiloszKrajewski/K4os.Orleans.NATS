@@ -1,7 +1,7 @@
 ﻿<Project Sdk="Microsoft.NET.Sdk">
 
   <PropertyGroup>
-    <TargetFramework>net8.0</TargetFramework>
+    <TargetFramework>net10.0</TargetFramework>
     <ImplicitUsings>enable</ImplicitUsings>
     <IsPackable>true</IsPackable>
     <IsPublic>true</IsPublic>
@@ -10,8 +10,8 @@
   <Import Condition=" '$(IsPublic)' == 'true' " Project="$(PublicAssemblyProps)"/>
 
   <ItemGroup>
-    <PackageReference Include="Microsoft.Orleans.Server" Version="9.2.1"/>
-    <PackageReference Include="NATS.Client.KeyValueStore" Version="2.6.11"/>
+    <PackageReference Include="Microsoft.Orleans.Server" Version="10.4.2"/>
+    <PackageReference Include="NATS.Client.KeyValueStore" Version="3.4.1"/>
   </ItemGroup>
 
   <ItemGroup>

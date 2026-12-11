@@ -19,7 +19,8 @@ public class NatsStorageOptions: IStorageProviderSerializerOptions
     
     /// <summary>Gets or sets the serializer used for grain state persistence.</summary>
     /// <value>An implementation of <see cref="IGrainStorageSerializer"/> for serializing and deserializing grain state.</value>
-    public IGrainStorageSerializer? GrainStorageSerializer { get; set; }
+    // declared non-nullable to match IStorageProviderSerializerOptions; null means "use the default serializer"
+    public IGrainStorageSerializer GrainStorageSerializer { get; set; } = null!;
 
     /// <summary>Gets or sets the NATS server connection URL.</summary>
     /// <value>The URL used to connect to the NATS server instance.</value>

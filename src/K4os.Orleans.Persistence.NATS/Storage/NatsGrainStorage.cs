@@ -147,6 +147,7 @@ public partial class NatsGrainStorage: IGrainStorage, ILifecycleParticipant<ISil
                 { Value: var payload, Revision: var revision } => (Deserialize<T>(payload), revision.ToString()),
                 _ => (Activator.CreateInstance<T>(), null)
             };
+            grainState.RecordExists = entry is not null;
         }
         catch (Exception ex)
         {
@@ -184,6 +185,7 @@ public partial class NatsGrainStorage: IGrainStorage, ILifecycleParticipant<ISil
                 ? await CreateEntry(key, payload)
                 : await UpdateEntry(key, payload, eTag);
             grainState.ETag = revision.ToString();
+            grainState.RecordExists = true;
 
             LogSuccessfullyWroteState(grainType, grainId);
         }
@@ -217,6 +219,7 @@ public partial class NatsGrainStorage: IGrainStorage, ILifecycleParticipant<ISil
             await DeleteEntry(key, grainState.ETag);
             grainState.State = Activator.CreateInstance<T>();
             grainState.ETag = null;
+            grainState.RecordExists = false;
             LogSuccessfullyClearedState(grainType, grainId);
         }
         catch (NatsKVWrongLastRevisionException ex)
@@ -236,7 +239,7 @@ public partial class NatsGrainStorage: IGrainStorage, ILifecycleParticipant<ISil
     /// <param name="payload">The serialized payload.</param>
     /// <returns>The deserialized grain state.</returns>
     private T Deserialize<T>(ReadOnlyMemory<byte> payload) => 
-        _serializer.Deserialize<T>(payload);
+        _serializer.Deserialize<T>(payload)!;
 
     /// <summary>Serializes the grain state to a byte buffer.</summary>
     /// <typeparam name="T">The grain state type.</typeparam>
