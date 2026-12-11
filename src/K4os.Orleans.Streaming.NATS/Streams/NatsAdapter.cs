@@ -62,7 +62,7 @@ internal partial class NatsAdapter: IQueueAdapter
         StreamId streamId,
         IEnumerable<T> events,
         StreamSequenceToken? token,
-        Dictionary<string, object> requestContext)
+        Dictionary<string, object>? requestContext)
     {
         TokenMustBeNull(token);
 

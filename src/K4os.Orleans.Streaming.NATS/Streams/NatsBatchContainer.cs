@@ -33,14 +33,14 @@ internal class NatsBatchContainer: IBatchContainer
     private NatsReceipt? _receipt;
 
     public StreamId StreamId => _streamId;
-    public StreamSequenceToken? SequenceToken => _sequenceToken;
+    public StreamSequenceToken SequenceToken => _sequenceToken!;
     public NatsReceipt? Receipt => _receipt;
 
     [JsonConstructor]
     private NatsBatchContainer(
         StreamId streamId,
         List<object> events,
-        Dictionary<string, object> requestContext,
+        Dictionary<string, object>? requestContext,
         EventSequenceTokenV2 sequenceToken):
         this(streamId, events, requestContext)
     {
@@ -50,7 +50,7 @@ internal class NatsBatchContainer: IBatchContainer
     private NatsBatchContainer(
         StreamId streamId,
         List<object> events,
-        Dictionary<string, object> requestContext)
+        Dictionary<string, object>? requestContext)
     {
         ArgumentNullException.ThrowIfNull(events);
         _streamId = streamId;
@@ -68,7 +68,7 @@ internal class NatsBatchContainer: IBatchContainer
         Serializer<NatsBatchContainer> serializer,
         StreamId streamId,
         List<object> events,
-        Dictionary<string, object> requestContext)
+        Dictionary<string, object>? requestContext)
     {
         var batch = new NatsBatchContainer(streamId, events, requestContext);
         var bytes = serializer.SerializeToArray(batch);
@@ -80,7 +80,9 @@ internal class NatsBatchContainer: IBatchContainer
         NatsReceipt receipt,
         long sequenceId)
     {
-        var batch = serializer.Deserialize(receipt.Message.Body);
+        var body = receipt.Message.Body ?? throw new InvalidOperationException("NATS message has no body");
+        var batch = serializer.Deserialize(body)
+            ?? throw new InvalidOperationException("NATS message body deserialized to null");
         batch.OnAfterDeserialize(receipt, sequenceId);
         return batch;
     }

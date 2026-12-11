@@ -52,9 +52,9 @@ internal class NatsConsumer
         var subscription = _consumer.FetchAsync(
             new NatsJSFetchOpts { MaxMsgs = count, Expires = timeout }, 
             BytesSerializer);
-        return subscription.ToListAsync(ToNatsReceipt, CancellationToken.None);
+        return subscription.ToListAsync<INatsJSMsg<byte[]>, NatsReceipt>(ToNatsReceipt, CancellationToken.None);
     }
 
-    private static NatsReceipt ToNatsReceipt(NatsJSMsg<byte[]> value) => 
+    private static NatsReceipt ToNatsReceipt(INatsJSMsg<byte[]> value) => 
         new(() => value.AckAsync(), new NatsMessage(value.Headers, value.Data));
 }
