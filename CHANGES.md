@@ -1,5 +1,6 @@
 ## 0.0.3 (2026/12/10)
 * ADDED: K4os.Orleans.Clustering.NATS: use NATS KV Store as an Orleans membership table
+* ADDED: K4os.Orleans.Clustering.NATS: `NatsGatewayListProvider` (`AddNatsGatewayList*`), gateway discovery for Orleans clients
 * ADDED: validation of KV buckets used with per-key TTL (message TTL enabled, `History == 1`, NATS Server 2.11+)
 * ADDED: integration tests for Persistence and Streaming providers
 * CHANGED: upgraded to Orleans 10, NATS client 3.4 and net10.0

@@ -63,6 +63,22 @@ siloBuilder.AddNatsClusteringAsDefault(options => options.NatsUrl = new Uri("nat
 The membership bucket is created with `History = 1` and message TTL enabled. An existing bucket with `History > 1`
 or without TTL support is rejected at startup with a descriptive error.
 
+### Orleans client (gateway discovery)
+
+External clients find live silos with the same package. `AddNatsGatewayListAsDefault` registers an
+`IGatewayListProvider` that reads the membership bucket (read-only, it never creates it) and returns the gateways of
+`Active` silos. It uses the same `NatsClusteringOptions` and the same `ClusterOptions` as the silos, so the client must
+be configured with the same service id, cluster id and (optionally) bucket name.
+
+```csharp
+clientBuilder
+    .Configure<ClusterOptions>(o => { o.ClusterId = "my-cluster"; o.ServiceId = "my-service"; })
+    .AddNatsGatewayListAsDefault(options => options.NatsUrl = new Uri("nats://localhost:4222"));
+```
+
+The list is re-read every `GatewayOptions.GatewayListRefreshPeriod` (1 minute by default). If the membership data cannot
+be read, the request fails and the client's regular connection retry policy applies.
+
 # Build
 
 ```shell
