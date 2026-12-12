@@ -27,5 +27,5 @@
 ## 5. Hosting and wrap-up
 
 - [x] 5.1 `AddNatsGrainDirectory*` extensions and the 7 overloads in `HostingExtensions.overloads.cs`
-- [x] 5.2 Add project to the solution, wire into `PlaygroundSilo`
+- [x] 5.2 Add project to the solution, wire into the demo silo (`demo/Calc.Silo`; the former `PlaygroundSilo` no longer exists)
 - [x] 5.3 Update `CLAUDE.md` project table (Parked → Active) and link the research note

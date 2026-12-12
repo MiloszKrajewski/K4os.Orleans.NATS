@@ -55,4 +55,4 @@ is one-way. Persistence/Streaming buckets are unchanged. Rollback is by not publ
 
 ## Open Questions
 
-- Version number for the release (0.0.3 for all, or Clustering at 0.1.0)?
+- ~~Version number~~ Resolved: all packages share one version (0.0.3); the release itself is not planned yet.

@@ -32,7 +32,7 @@
 ## 5. Packaging and docs
 
 - [x] 5.1 Make Clustering packable (`IsPackable`, `IsPublic`, `PublicAssemblyProps`, XML docs)
-- [x] 5.2 Confirm GrainDirectory and Reminders are not packable
+- [x] 5.2 Confirm Reminders is not packable (GrainDirectory became a real component and is packable)
 - [x] 5.3 Add `CHANGES.md` entry for the release
 - [x] 5.4 Write README usage (install, register storage/streaming/clustering, NATS 2.11+ requirement)
 - [x] 5.5 Run `./build.cmd` end to end and inspect produced packages

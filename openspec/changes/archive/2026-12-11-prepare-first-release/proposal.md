@@ -18,7 +18,7 @@ README is a placeholder.
 - Clear build warnings (Orleans 10 nullability mismatches, obsolete `NatsBuilder()` constructor in test
   fixture) so Release builds with `IsReleasing` (warnings as errors) pass.
 - Write README usage: installation, per-provider registration, NATS Server 2.11+ requirement.
-- Keep `GrainDirectory` and `Reminders` stubs unpackable and documented as not implemented.
+- Package `GrainDirectory` (implemented in the meantime); keep `Reminders` unpackable and documented as not implemented.
 
 ## Capabilities
 

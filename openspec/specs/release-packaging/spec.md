@@ -1,13 +1,19 @@
-## ADDED Requirements
+# release-packaging Specification
+
+## Purpose
+
+Defines which projects are published as packages, that the release build is warning free, and the documentation a release carries.
+
+## Requirements
 
 ### Requirement: Packable projects are exactly the implemented ones
-`K4os.Orleans.NATS`, `.Persistence.NATS`, `.Streaming.NATS`, `.Streaming.NATS.Client`, `.Streaming.NATS.Silo`
-and `.Clustering.NATS` SHALL be packable with common package metadata; `.GrainDirectory.NATS` and
+`K4os.Orleans.NATS`, `.Persistence.NATS`, `.Streaming.NATS`, `.Streaming.NATS.Client`, `.Streaming.NATS.Silo`,
+`.Clustering.NATS` and `.GrainDirectory.NATS` SHALL be packable with common package metadata;
 `.Reminders.NATS` MUST NOT be packable.
 
 #### Scenario: Pack
 - **WHEN** the release build packs the solution
-- **THEN** six packages are produced and none for GrainDirectory or Reminders
+- **THEN** seven packages are produced and none for Reminders
 
 ### Requirement: Release build is warning free
 A Release build with `IsReleasing=true` SHALL succeed with warnings treated as errors.
@@ -18,7 +24,7 @@ A Release build with `IsReleasing=true` SHALL succeed with warnings treated as e
 
 ### Requirement: Documentation reflects the release
 `CHANGES.md` SHALL have an entry for the release listing every new package and `README.md` SHALL describe
-installation, registration of each provider and the NATS Server 2.11+ requirement.
+installation, registration of each implemented provider (including grain directory) and the NATS Server 2.11+ requirement.
 
 #### Scenario: README usage
 - **WHEN** a reader opens `README.md`

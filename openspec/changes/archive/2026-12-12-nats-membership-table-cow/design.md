@@ -4,7 +4,7 @@ Orleans `IMembershipTable` is the persistence layer for cluster membership — i
 
 Three previous iterations (vPrev1/2/3) were abandoned mid-implementation. vPrev3 (the most recent) used a single-blob strategy (entire cluster state in one key + separate heartbeat keys), which has O(N) write amplification and creates contention on `UpdateIAmAlive` since every heartbeat requires a CAS retry loop on the full cluster blob.
 
-The NATS .NET client (v2.6.10) already uses per-key TTL in `StoreLock` (`TryCreateAsync` / `TryUpdateAsync` with `TimeSpan` TTL parameter), confirming client support for NATS Server 2.10+ per-key TTL.
+The NATS .NET client (v2.6.10) already uses per-key TTL in `StoreLock` (`TryCreateAsync` / `TryUpdateAsync` with `TimeSpan` TTL parameter), confirming client support for NATS Server 2.11+ per-key TTL.
 
 ## Goals / Non-Goals
 
@@ -19,7 +19,7 @@ The NATS .NET client (v2.6.10) already uses per-key TTL in `StoreLock` (`TryCrea
 - WatchedKV in-memory mirror (deferred to v2 — poll mode only in v1)
 - StoreLock distributed lock (not needed in CoW strategy)
 - Compatibility with vPrev1/2/3 NATS key layouts
-- Supporting NATS Server < 2.10 (per-key TTL required)
+- Supporting NATS Server < 2.11 (per-key TTL required)
 
 ## Decisions
 
@@ -57,17 +57,17 @@ Alternative (no TTL, explicit delete only) leaks one blob per "CAS fail + orphan
 
 ### D6: 2-hour TTL on alive keys, reset on each UpdateIAmAlive
 
-`UpdateIAmAlive` is called every few seconds per silo. Each call uses `TryCreate`/`TryUpdate` with `ttl=2h`, resetting the countdown. A dead silo's key expires 2 hours after its last heartbeat.
+`UpdateIAmAlive` is called every few seconds per silo. Each call is an unconditional write (last writer wins, no revision check) published with a `Nats-TTL` header of 2h, resetting the countdown. A dead silo's key expires 2 hours after its last heartbeat.
 
 2 hours is >> the failure detection threshold (typically 90–180 seconds) so transient write failures don't cause false expiry. 2 hours is << a typical operational day, so dead silo keys don't linger indefinitely. Explicit deletion in `CleanupDefunctSiloEntries` is retained as defense-in-depth.
 
-Single-writer property (only the local silo writes its own alive key) allows revision tracking for `TryUpdateAsync` without CAS conflicts.
+Because the write is unconditional, a deleted or foreign-modified alive key is simply overwritten on the next heartbeat; no revision is tracked.
 
-### D7: Per-silo etag as integer counter in the silo blob
+### D7: Per-silo etag is the GUID of the silo blob key
 
-Orleans' `UpdateRow(entry, etag, tableVersion)` validates the per-silo etag before committing a change. The NATS revision of the silo blob cannot serve as the etag because each `UpdateRow` writes a new GUID key (new revision, new key). The etag must survive GUID rotation.
+Orleans' `UpdateRow(entry, etag, tableVersion)` validates the per-silo etag before committing a change. The NATS revision of the silo blob cannot serve as the etag because each `UpdateRow` writes a new GUID key (new revision, new key).
 
-An integer counter field `SiloEtag` in the silo blob, incremented on each `UpdateRow` (starting at 1 from `InsertRow`), satisfies this requirement. The counter is validated by reading the current silo blob before the CoW write.
+The GUID itself is the etag: it changes on every successful `InsertRow`/`UpdateRow`, and the directory entry (`DirectoryEntry.EntryKey`) always holds the current one. `UpdateRow` validates the supplied etag against `EntryKey` in the directory it has to read anyway, so no silo blob read and no counter field in the blob are needed. A rejected earlier design stored an integer `SiloEtag` counter in the blob; it required an extra Get per `UpdateRow` and was dropped.
 
 ### D8: ClusterId and ServiceId from ClusterOptions
 
@@ -75,11 +75,11 @@ An integer counter field `SiloEtag` in the silo blob, incremented on each `Updat
 
 ## Risks / Trade-offs
 
-- **TOCTOU in poll mode** — Between reading the directory and fetching silo blobs, a concurrent `UpdateRow` could CAS the directory and delete the old GUID blob. Mitigation: on 404 for a referenced GUID, re-read the directory and retry once. If still missing after retry, the silo was legitimately removed concurrently — skip it.
+- **TOCTOU in poll mode** — Between reading the directory and fetching silo blobs, a concurrent `UpdateRow` could CAS the directory and replace the GUID blob. The old blob is not deleted but re-written with a TTL of `SiloEntryRefreshInterval` (a blob not refreshed for that long is not current anyway), so a reader with a stale directory still finds it. Dead blobs per silo are bounded by the number of `UpdateRow` calls within one interval. No retry is needed: a blob missing for a listed silo means the silo was removed or expired, and reads simply skip it. See ADR `doc/adr/0001-membership-table-immutable-rows.md`.
 
-- **NATS Server 2.10+ required for per-key TTL** — `TryCreateAsync`/`TryUpdateAsync` with `TimeSpan` TTL are already used by `StoreLock`, confirming .NET client support. Server version must be documented in README. Running against an older server will cause TTL parameters to be silently ignored (blobs persist forever).
+- **NATS Server 2.11+ required for per-key TTL** — `TryCreateAsync`/`TryUpdateAsync` with `TimeSpan` TTL are already used by `StoreLock`, confirming .NET client support. Server version must be documented in README. Running against an older server will cause TTL parameters to be silently ignored (blobs persist forever).
 
-- **UpdateRow requires 2 Gets before the write** — Reading the directory (to validate revision + find current GUID) and the silo blob (to validate silo etag) adds 2 round-trips. In WatchedKV mode (v2), both reads are zero-cost mirror lookups.
+- **UpdateRow requires 1 Get before the write** — Reading the directory validates both the table revision and the per-silo etag (current GUID); no silo blob read is needed. In WatchedKV mode (v2), this read is a zero-cost mirror lookup.
 
 - **Orphan blob on double-failure** — A failed CAS (Step 2) immediately attempts to delete the orphaned GUID blob (Step cleanup). If that delete also fails, the blob leaks for up to 7 days. Not a correctness issue — the orphaned blob is never referenced by the directory.
 

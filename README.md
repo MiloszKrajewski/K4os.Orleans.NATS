@@ -11,8 +11,9 @@
 | `K4os.Orleans.Streaming.NATS.Silo`     | Silo configuration of the stream provider         |
 | `K4os.Orleans.Streaming.NATS.Client`   | Cluster client configuration of the stream provider |
 | `K4os.Orleans.Clustering.NATS`         | Membership table backed by NATS KV                |
+| `K4os.Orleans.GrainDirectory.NATS`     | Grain directory backed by NATS KV                 |
 
-Grain directory and reminders are not implemented yet (and not published).
+Reminders are not implemented (NATS does not fit what Orleans expects from reminders) and not published.
 
 # Requirements
 
@@ -78,6 +79,20 @@ clientBuilder
 
 The list is re-read every `GatewayOptions.GatewayListRefreshPeriod` (1 minute by default). If the membership data cannot
 be read, the request fails and the client's regular connection retry policy applies.
+
+## Grain directory
+
+```shell
+dotnet add package K4os.Orleans.GrainDirectory.NATS
+```
+
+```csharp
+siloBuilder.AddNatsGrainDirectoryAsDefault(options => options.NatsUrl = new Uri("nats://localhost:4222"));
+```
+
+Entries of dead silos are cleaned up by a background janitor. Orleans' built-in directory remains the better default;
+use this one only when the directory must be persistent or shared outside silos
+(see [doc/research/grain-directory.md](doc/research/grain-directory.md)).
 
 # Build
 

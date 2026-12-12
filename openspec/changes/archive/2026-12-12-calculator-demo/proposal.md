@@ -44,5 +44,5 @@ providers into a real project.
 - Build: demo is excluded from the main solution and the Nuke build; a Paket/Docker restore strategy for the demo
   image is decided in design.
 - Depends on: `nats-gateway-list-provider` for client gateway discovery.
-- Out of scope: Reminders and GrainDirectory (both parked), changes to the library projects beyond what the gateway
+- Out of scope: Reminders (parked), changes to the library projects beyond what the gateway
   change delivers.

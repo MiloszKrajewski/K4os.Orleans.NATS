@@ -25,5 +25,5 @@ The `K4os.Orleans.Clustering.NATS` project has no working membership table imple
 - **`K4os.Orleans.Clustering.NATS`**: primary target — new files, `NatsClusteringOptions` replaced
 - **`K4os.Orleans.NATS.Tests`**: integration tests for the membership table needed
 - **No breaking changes to other providers** (Persistence, Streaming, GrainDirectory, Reminders)
-- **NATS Server 2.10+** required for per-key TTL support
+- **NATS Server 2.11+** required for per-key TTL support
 - **Orleans 9.x** `IMembershipTable`, `ClusterOptions`, `ILocalSiloDetails` APIs consumed

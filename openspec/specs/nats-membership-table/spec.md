@@ -1,4 +1,10 @@
-## ADDED Requirements
+# nats-membership-table Specification
+
+## Purpose
+
+Implements the Orleans membership table on a NATS KV bucket using a copy-on-write directory blob, so silo membership is shared and updated with optimistic concurrency.
+
+## Requirements
 
 ### Requirement: Bucket naming
 The membership table SHALL use a NATS KV bucket named `orleans-{serviceId.ToNatsId()}`, where `serviceId` is taken from `ClusterOptions.ServiceId`. Multiple clusters within the same service MAY coexist in this bucket, distinguished by their key prefix.
@@ -36,16 +42,16 @@ where `cId = clusterId.ToNatsId()`, `encodedAddr = siloAddr.ToParsableString().T
 ### Requirement: Directory blob schema
 The directory blob SHALL be a JSON object with the following structure, serialized via `NatsSystemJsonSerializer<MembershipDirectory>` (PascalCase property names):
 ```json
-{ "Version": 5, "Silos": [{ "SiloAddress": "10.0.0.1:11111@12345", "EntryKey": "Url64Guid" }] }
+{ "Version": 5, "Silos": [{ "SiloAddress": "10.0.0.1:11111@12345", "EntryKey": "Url64Guid", "CreatedAt": "2026-01-01T00:00:00Z" }] }
 ```
 - `Version`: integer matching `TableVersion.Version`
-- `Silos`: array of `{ SiloAddress: string (ToParsableString), EntryKey: string (Url64-encoded GUID) }`
+- `Silos`: array of `{ SiloAddress: string (ToParsableString), EntryKey: string (Url64-encoded GUID), CreatedAt: UTC timestamp of the InsertRow/UpdateRow that wrote the entry }`
 
 The NATS KV revision of the directory key serves as `TableVersion.VersionEtag`. `VersionEtag` is NOT stored in the blob.
 
 #### Scenario: Directory round-trips through serialization
 - **WHEN** a `MembershipDirectory` is serialized and deserialized
-- **THEN** `Version` and all `SiloAddress`/`EntryKey` pairs are preserved exactly
+- **THEN** `Version` and all `SiloAddress`/`EntryKey`/`CreatedAt` values are preserved exactly
 
 ---
 
@@ -67,7 +73,7 @@ Each silo entry blob SHALL be a JSON object serialized via `NatsSystemJsonSerial
 
 #### Scenario: GUID changes on each successful UpdateRow
 - **WHEN** `UpdateRow` succeeds
-- **THEN** the directory entry references a new GUID key; the previous GUID key is deleted
+- **THEN** the directory entry references a new GUID key; the previous GUID key is not deleted but stays readable for `SiloEntryRefreshInterval` (default: 1 hour) after the update, then expires on its own
 
 ---
 
@@ -99,14 +105,14 @@ Each silo entry blob SHALL be a JSON object serialized via `NatsSystemJsonSerial
 - **WHEN** a silo's alive key does not exist
 - **THEN** the returned entry has `IAmAliveTime = StartTime`
 
-#### Scenario: TOCTOU retry on missing silo blob
-- **WHEN** a silo blob referenced by the directory returns 404 (deleted by concurrent UpdateRow)
-- **THEN** the directory is re-read and the blob fetch is retried once before skipping
+#### Scenario: Reads are a consistent snapshot of the directory
+- **WHEN** a concurrent `UpdateRow` replaces a silo's blob after the directory was read
+- **THEN** the reader still finds the blob the directory referenced (replaced blobs outlive the read) and returns that older, consistent data; no retry or re-read is performed
 
 ---
 
 ### Requirement: ReadRow
-`ReadRow(SiloAddress)` SHALL return a `MembershipTableData` with 0 or 1 entries and the current `TableVersion`. The silo entry, if present, SHALL include `IAmAliveTime` merged from the alive key (defaulting to `StartTime` if absent).
+`ReadRow(SiloAddress)` SHALL return a `MembershipTableData` with 0 or 1 entries and the current `TableVersion`. The silo entry, if present, SHALL include `IAmAliveTime` merged from the alive key (defaulting to `StartTime` if absent). The entry and the returned `TableVersion` SHALL both come from the same directory read.
 
 #### Scenario: Returns single entry for known silo
 - **WHEN** the silo is in the directory
@@ -119,7 +125,7 @@ Each silo entry blob SHALL be a JSON object serialized via `NatsSystemJsonSerial
 ---
 
 ### Requirement: InsertRow
-`InsertRow(entry, tableVersion)` SHALL atomically add a new silo to the directory using the CoW protocol. It SHALL return `false` if the directory revision does not match `tableVersion.VersionEtag`, if the silo already exists in the directory, or if the CAS on the directory fails. A new `SiloEtag = 1` SHALL be set on the new silo blob.
+`InsertRow(entry, tableVersion)` SHALL atomically add a new silo to the directory using the CoW protocol. It SHALL return `false` if the directory revision does not match `tableVersion.VersionEtag`, if the silo already exists in the directory, or if the CAS on the directory fails. The new silo blob is keyed by a freshly generated GUID, which becomes the silo's etag.
 
 #### Scenario: Successful insert returns true
 - **WHEN** no concurrent modification and silo is not in directory
@@ -144,10 +150,10 @@ Each silo entry blob SHALL be a JSON object serialized via `NatsSystemJsonSerial
 
 #### Scenario: Successful update returns true
 - **WHEN** all validations pass and CAS succeeds
-- **THEN** `UpdateRow` returns `true`, old silo blob is deleted (fire-and-forget), SiloEtag incremented
+- **THEN** `UpdateRow` returns `true`, old silo blob is not deleted but re-written with a TTL of `SiloEntryRefreshInterval` (fire-and-forget), so readers holding a stale directory can still read it before it expires, the directory entry references a new GUID (the new etag)
 
 #### Scenario: Etag mismatch returns false
-- **WHEN** the provided etag doesn't match the current SiloEtag in the silo blob
+- **WHEN** the provided etag doesn't match the current `DirectoryEntry.EntryKey` of the silo
 - **THEN** `UpdateRow` returns `false`
 
 #### Scenario: Orphaned new GUID cleaned up on CAS failure
@@ -157,7 +163,7 @@ Each silo entry blob SHALL be a JSON object serialized via `NatsSystemJsonSerial
 ---
 
 ### Requirement: UpdateIAmAlive
-`UpdateIAmAlive(entry)` SHALL write the current UTC timestamp to the alive key for the local silo. It SHALL use `TryCreate` on first call and `TryUpdate` with the cached revision on subsequent calls, both with the configured `AliveKeyTtl`. It SHALL NOT modify the directory or any silo blob. This operation SHALL always succeed (per Orleans interface contract).
+`UpdateIAmAlive(entry)` SHALL write `entry.IAmAliveTime` (supplied by Orleans, normally the current UTC time) to the alive key for the local silo. It SHALL perform an unconditional write (last writer wins, no revision check) with the configured `AliveKeyTtl`, published directly to the KV subject with the `Nats-TTL` header because the KV API offers per-key TTL only on create/update. It SHALL NOT modify the directory or any silo blob. This operation SHALL always succeed (per Orleans interface contract).
 
 #### Scenario: Alive key created on first heartbeat
 - **WHEN** `UpdateIAmAlive` is called for the first time for this silo
@@ -166,6 +172,10 @@ Each silo entry blob SHALL be a JSON object serialized via `NatsSystemJsonSerial
 #### Scenario: Alive key TTL is reset on each call
 - **WHEN** `UpdateIAmAlive` is called repeatedly
 - **THEN** the alive key TTL is reset to `AliveKeyTtl` from the moment of each call
+
+#### Scenario: Alive key is restored after deletion or foreign modification
+- **WHEN** the alive key was deleted or overwritten by someone else since the previous call
+- **THEN** the next `UpdateIAmAlive` writes the supplied timestamp regardless
 
 #### Scenario: Directory and silo blob are not touched
 - **WHEN** `UpdateIAmAlive` is called
@@ -191,11 +201,19 @@ Silo blobs SHALL be written with a TTL equal to `NatsClusteringOptions.SiloEntry
 ---
 
 ### Requirement: CleanupDefunctSiloEntries
-`CleanupDefunctSiloEntries(beforeDate)` SHALL remove from the directory all silos whose effective `IAmAliveTime` (max of alive key value and StartTime) is before `beforeDate` AND whose status is not `Active` or `Joining`. The directory update SHALL be a CAS operation; on conflict it SHALL retry. After a successful CAS, the implementation SHALL delete the defunct silo's alive key and sweep all their GUID blobs via `GetKeysAsync("{cId}.struct.silo.{encodedAddr}.>")`.
+`CleanupDefunctSiloEntries(beforeDate)` SHALL remove from the directory all silos whose effective `IAmAliveTime` (max of alive key value and StartTime) is before `beforeDate` AND whose status is not `Active` or `Joining`. A directory entry whose silo blob is missing (expired or never completed) SHALL be treated as status `Dead` with `StartTime` equal to `DirectoryEntry.CreatedAt`, so it is removed once `CreatedAt` (or a later alive key value) is before `beforeDate`. The directory update SHALL be a CAS operation; on conflict it SHALL retry, up to 5 attempts in total, and SHALL throw `InvalidOperationException` when all attempts conflict. After a successful CAS, the implementation SHALL delete the defunct silo's alive key and sweep all their GUID blobs via `GetKeysAsync("{cId}.struct.silo.{encodedAddr}.>")`.
 
 #### Scenario: Defunct silos removed from directory
 - **WHEN** silos with stale IAmAliveTime and non-active status are present
 - **THEN** they are removed from the directory in a single CAS operation
+
+#### Scenario: Directory entry with missing blob is removed
+- **WHEN** a directory entry has no silo blob and its `CreatedAt` is before `beforeDate`
+- **THEN** it is removed from the directory
+
+#### Scenario: Fresh directory entry with missing blob is kept
+- **WHEN** a directory entry has no silo blob but its `CreatedAt` is not before `beforeDate`
+- **THEN** it stays in the directory
 
 #### Scenario: All GUID blobs swept for defunct silo
 - **WHEN** a defunct silo is removed from the directory

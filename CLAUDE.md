@@ -62,7 +62,7 @@ NATS KV uses revision numbers natively. These map directly to Orleans ETags (sto
 ### `ValueStream<T>`
 A thread-safe cache for a single NATS KV entry that is being watched. Holds the latest `Value`, `Revision`, and `Timestamp`. Entries older than 15 seconds are treated as stale. Used by Clustering to cache the membership table and per-silo heartbeats without re-reading NATS on every Orleans call.
 
-### `StoreLock` (Clustering)
+### `StoreLock` (Core)
 Implements a distributed lock on top of NATS KV TTL entries. Acquires by `TryCreate`, waits by watching the key, renews via `TryUpdate` at 1/3 of TTL interval.
 
 ### Serialization
