@@ -1,8 +1,7 @@
-﻿using K4os.Orleans.NATS;
 using NATS.Client.Core;
 using NATS.Client.KeyValueStore;
 
-namespace K4os.Orleans.Clustering.NATS.Internal;
+namespace K4os.Orleans.NATS;
 
 internal class StoreLock: IDisposable
 {

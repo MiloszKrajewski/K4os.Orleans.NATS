@@ -75,7 +75,7 @@ public class NatsGrainDirectory: IGrainDirectory, ILifecycleParticipant<ISiloLif
     {
         var description = $"Orleans Grain Directory '{_name}' for service '{_serviceId}'";
         _store = await DirectoryStore.Open(_kvContext, _bucketName, description, _cts.Token);
-        return new DirectoryOperations(_store);
+        return new DirectoryOperations(_store, _options.RegistryRefreshInterval);
     }
 
     /// <inheritdoc />

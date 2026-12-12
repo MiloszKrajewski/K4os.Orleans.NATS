@@ -7,11 +7,6 @@ namespace K4os.Orleans.Clustering.NATS.Internal;
 /// <summary>Read-only access to membership data stored in NATS KV bucket.</summary>
 internal class MembershipReader
 {
-    private static readonly NatsSystemJsonSerializer<MembershipDirectory> DirectorySerializer = new();
-    private static readonly NatsSystemJsonSerializer<MembershipSiloData> SiloSerializer = new();
-    private static readonly NatsUtf8PrimitivesSerializer<DateTime> TimestampSerializer =
-        NatsUtf8PrimitivesSerializer<DateTime>.Default;
-
     private readonly INatsKVStore _store;
     private readonly string _cId;
 
@@ -24,7 +19,7 @@ internal class MembershipReader
     public async Task<(MembershipDirectory dir, ulong revision)> ReadDirectory(CancellationToken token)
     {
         var key = MembershipKeys.DirectoryKey(_cId);
-        var result = await _store.TryGetEntryAsync(key, 0, DirectorySerializer, token);
+        var result = await _store.TryGetEntryAsync(key, 0, MembershipSerializers.Directory, token);
         if (!result.Success || result.Value.Value is null)
             throw new InvalidOperationException("Membership table not initialized");
         return (result.Value.Value, result.Value.Revision);
@@ -40,18 +35,12 @@ internal class MembershipReader
     public async Task<MembershipTableData> ReadRow(SiloAddress key, CancellationToken token)
     {
         var (dir, revision) = await ReadDirectory(token);
-        var version = new TableVersion(dir.Version, revision.ToString());
-
         var siloAddrStr = key.ToParsableString();
         var entry = dir.Silos.FirstOrDefault(s => s.SiloAddress == siloAddrStr);
-        if (entry is null)
-            return new MembershipTableData(new List<Tuple<MembershipEntry, string>>(), version);
+        var member = entry is null ? null : await FetchMember(entry, token);
 
-        var member = await FetchMember(entry, token);
-        var members = member is null
-            ? new List<Tuple<MembershipEntry, string>>()
-            : [member];
-        return new MembershipTableData(members, version);
+        var members = member is null ? new List<Tuple<MembershipEntry, string>>() : [member];
+        return new MembershipTableData(members, new TableVersion(dir.Version, revision.ToString()));
     }
 
     private async Task<List<Tuple<MembershipEntry, string>>> FetchAllMembers(
@@ -59,26 +48,7 @@ internal class MembershipReader
     {
         var fetchTasks = dir.Silos.Select(s => FetchMember(s, token)).ToArray();
         var results = await Task.WhenAll(fetchTasks);
-
-        var missing = results
-            .Select((r, i) => (result: r, silo: dir.Silos[i]))
-            .Where(x => x.result is null)
-            .ToArray();
-
-        if (missing.Length > 0)
-        {
-            var (retryDir, _) = await ReadDirectory(token);
-            var retryTasks = missing
-                .Select(m => RetryMember(retryDir, m.silo.SiloAddress, token))
-                .ToArray();
-            var retryResults = await Task.WhenAll(retryTasks);
-            results = [.. results, .. retryResults];
-        }
-
-        return results
-            .Where(r => r is not null)
-            .Select(r => r!)
-            .ToList();
+        return results.Where(r => r is not null).Select(r => r!).ToList();
     }
 
     private async Task<Tuple<MembershipEntry, string>?> FetchMember(
@@ -97,25 +67,18 @@ internal class MembershipReader
         return Tuple.Create(memberEntry, entry.EntryKey);
     }
 
-    private async Task<Tuple<MembershipEntry, string>?> RetryMember(
-        MembershipDirectory retryDir, string siloAddress, CancellationToken token)
-    {
-        var retryEntry = retryDir.Silos.FirstOrDefault(s => s.SiloAddress == siloAddress);
-        return retryEntry is null ? null : await FetchMember(retryEntry, token);
-    }
-
     public async Task<MembershipSiloData?> TryGetSiloBlob(
         string encodedAddr, string entryKey, CancellationToken token)
     {
         var key = MembershipKeys.SiloBlobKey(_cId, encodedAddr, entryKey);
-        var result = await _store.TryGetEntryAsync(key, 0, SiloSerializer, token);
+        var result = await _store.TryGetEntryAsync(key, 0, MembershipSerializers.Silo, token);
         return result.Success ? result.Value.Value : null;
     }
 
     public async Task<DateTime?> TryGetAliveTime(string encodedAddr, CancellationToken token)
     {
         var key = MembershipKeys.AliveKey(_cId, encodedAddr);
-        var result = await _store.TryGetEntryAsync(key, 0, TimestampSerializer, token);
+        var result = await _store.TryGetEntryAsync(key, 0, MembershipSerializers.Timestamp, token);
         return result.Success ? result.Value.Value : null;
     }
 }

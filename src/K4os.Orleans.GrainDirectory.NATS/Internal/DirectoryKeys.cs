@@ -38,11 +38,16 @@ internal static class DirectoryKeys
     /// <summary>Grain segment of <c>g.grain</c> or <c>s.silo.grain</c>.</summary>
     public static string GrainOf(string key) => Segment(key, key.StartsWith("s.") ? 2 : 1);
 
-    private static string Segment(string key, int index)
+    static string? TrySegment(string key, int index)
     {
-        var segments = key.Split('.');
-        return index < segments.Length
-            ? segments[index]
-            : throw new ArgumentException($"Key '{key}' has no segment {index}", nameof(key));
+        if (index < 0) return null;
+
+        var enumerator = key.AsSpan().Split('.');
+        while (enumerator.MoveNext() && index-- > 0) { }
+
+        return index < 0 ? new string(enumerator.Source[enumerator.Current]) : null;
     }
+
+    private static string Segment(string key, int index) =>
+        TrySegment(key, index) ?? throw new ArgumentException($"Key '{key}' has no segment {index}", nameof(key));
 }

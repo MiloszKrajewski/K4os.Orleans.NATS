@@ -9,9 +9,14 @@ internal class DirectoryOperations
     private const int MaxRegisterAttempts = 3;
 
     private readonly DirectoryStore _store;
-    private readonly HashSet<string> _ensuredSilos = new();
+    private readonly TimeSpan _registryRefresh;
+    private readonly Dictionary<string, DateTime> _ensuredSilos = new(); // silo -> when to check again
 
-    public DirectoryOperations(DirectoryStore store) => _store = store;
+    public DirectoryOperations(DirectoryStore store, TimeSpan? registryRefresh = null)
+    {
+        _store = store;
+        _registryRefresh = registryRefresh ?? TimeSpan.FromHours(1);
+    }
 
     public async Task<GrainAddress?> Register(GrainAddress address, CancellationToken token)
     {
@@ -52,9 +57,15 @@ internal class DirectoryOperations
 
     private async Task EnsureRegistered(string silo, CancellationToken token)
     {
-        lock (_ensuredSilos) if (_ensuredSilos.Contains(silo)) return;
+        if (IsFresh(silo)) return;
         await _store.TryCreateRegistry(DirectoryKeys.Registry(silo), token);
-        lock (_ensuredSilos) _ensuredSilos.Add(silo);
+        lock (_ensuredSilos) _ensuredSilos[silo] = DateTime.UtcNow + _registryRefresh;
+    }
+
+    private bool IsFresh(string silo)
+    {
+        lock (_ensuredSilos)
+            return _ensuredSilos.TryGetValue(silo, out var until) && until > DateTime.UtcNow;
     }
 
     public async Task<GrainAddress?> Lookup(GrainId grainId, CancellationToken token)

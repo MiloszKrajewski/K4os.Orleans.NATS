@@ -3,6 +3,7 @@ using K4os.Orleans.Clustering.NATS.Configuration;
 using K4os.Orleans.Clustering.NATS.Internal;
 using K4os.Orleans.NATS.Tests.Internal;
 using Microsoft.Extensions.Options;
+using NATS.Client.Core;
 using NATS.Client.KeyValueStore;
 using NATS.Net;
 using Orleans;
@@ -27,10 +28,12 @@ public class MembershipTableShould : IClassFixture<NatsConnectionFixture>
     private async Task<NatsMembershipTable> CreateTable(SiloAddress localSilo) =>
         await CreateTable(localSilo, Guid.NewGuid().ToString("N"));
 
-    private async Task<NatsMembershipTable> CreateTable(SiloAddress localSilo, string serviceId)
+    private async Task<NatsMembershipTable> CreateTable(
+        SiloAddress localSilo, string serviceId, Action<NatsClusteringOptions>? configure = null)
     {
         var clusterOptions = Options.Create(new ClusterOptions { ServiceId = serviceId, ClusterId = "test" });
         var options = new NatsClusteringOptions();
+        configure?.Invoke(options);
         var siloDetails = new TestLocalSiloDetails(localSilo);
         var table = new NatsMembershipTable(clusterOptions, options, siloDetails, _kvContext);
         await table.InitializeMembershipTable(true);
@@ -170,6 +173,52 @@ public class MembershipTableShould : IClassFixture<NatsConnectionFixture>
     }
 
     [Fact]
+    public async Task UpdateRowExpiresReplacedBlobShortlyAfter()
+    {
+        var silo = MakeSilo(1001);
+        var serviceId = Guid.NewGuid().ToString("N");
+        var table = await CreateTable(
+            silo, serviceId, o => o.SiloEntryRefreshInterval = TimeSpan.FromSeconds(2));
+        var v0 = await table.ReadAll();
+        await table.InsertRow(MakeEntry(silo, SiloStatus.Joining), v0.Version);
+        var v1 = await table.ReadAll();
+        var etag = v1.Members[0].Item2;
+        await table.UpdateRow(MakeEntry(silo, SiloStatus.Active), etag, v1.Version);
+
+        var store = await GetStore(serviceId);
+        var cId = MembershipKeys.ClusterPrefix("test");
+        var oldKey = MembershipKeys.SiloBlobKey(cId, MembershipKeys.EncodeAddr(silo), etag);
+        var deadline = DateTime.UtcNow.AddSeconds(10);
+        while (DateTime.UtcNow < deadline && (await store.TryGetEntryAsync<byte[]>(oldKey)).Success)
+            await Task.Delay(250);
+
+        Assert.False((await store.TryGetEntryAsync<byte[]>(oldKey)).Success);
+        Assert.Equal(SiloStatus.Active, (await table.ReadAll()).Members[0].Item1.Status);
+    }
+
+    [Fact]
+    public async Task UpdateRowKeepsReplacedBlobReadableForStaleReaders()
+    {
+        var silo = MakeSilo(1001);
+        var serviceId = Guid.NewGuid().ToString("N");
+        var table = await CreateTable(silo, serviceId);
+        var v0 = await table.ReadAll();
+        await table.InsertRow(MakeEntry(silo, SiloStatus.Joining), v0.Version);
+        var v1 = await table.ReadAll();
+        var etag = v1.Members[0].Item2;
+        await table.UpdateRow(MakeEntry(silo, SiloStatus.Active), etag, v1.Version);
+
+        // a reader holding the directory from before UpdateRow still resolves its snapshot: old etag -> old data
+        var store = await GetStore(serviceId);
+        var cId = MembershipKeys.ClusterPrefix("test");
+        var oldKey = MembershipKeys.SiloBlobKey(cId, MembershipKeys.EncodeAddr(silo), etag);
+        var old = await store.TryGetEntryAsync<byte[]>(oldKey);
+        Assert.True(old.Success);
+        await Task.Delay(1500); // well past any hard-delete race window, far below refresh interval
+        Assert.True((await store.TryGetEntryAsync<byte[]>(oldKey)).Success);
+    }
+
+    [Fact]
     public async Task UpdateRowReturnsFalseOnWrongEtag()
     {
         var silo = MakeSilo(1001);
@@ -223,6 +272,50 @@ public class MembershipTableShould : IClassFixture<NatsConnectionFixture>
         await table.UpdateIAmAlive(aliveEntry);
         var all = await table.ReadAll();
         Assert.Equal(aliveTime, all.Members[0].Item1.IAmAliveTime);
+    }
+
+    [Fact]
+    public async Task UpdateIAmAliveRecreatesDeletedAliveKey()
+    {
+        var silo = MakeSilo(1001);
+        var serviceId = Guid.NewGuid().ToString("N");
+        var table = await CreateTable(silo, serviceId);
+        var v0 = await table.ReadAll();
+        await table.InsertRow(MakeEntry(silo, SiloStatus.Active), v0.Version);
+        var entry = MakeEntry(silo, SiloStatus.Active);
+        entry.IAmAliveTime = new DateTime(2025, 6, 15, 12, 0, 0, DateTimeKind.Utc);
+        await table.UpdateIAmAlive(entry);
+
+        var store = await GetStore(serviceId);
+        var aliveKey = MembershipKeys.AliveKey("test".ToNatsId(), MembershipKeys.EncodeAddr(silo));
+        await store.DeleteAsync(aliveKey);
+
+        entry.IAmAliveTime = entry.IAmAliveTime.AddMinutes(5);
+        await table.UpdateIAmAlive(entry);
+        var all = await table.ReadAll();
+        Assert.Equal(entry.IAmAliveTime, all.Members[0].Item1.IAmAliveTime);
+    }
+
+    [Fact]
+    public async Task UpdateIAmAliveOverwritesAliveKeyChangedByOthers()
+    {
+        var silo = MakeSilo(1001);
+        var serviceId = Guid.NewGuid().ToString("N");
+        var table = await CreateTable(silo, serviceId);
+        var v0 = await table.ReadAll();
+        await table.InsertRow(MakeEntry(silo, SiloStatus.Active), v0.Version);
+        var entry = MakeEntry(silo, SiloStatus.Active);
+        entry.IAmAliveTime = new DateTime(2025, 6, 15, 12, 0, 0, DateTimeKind.Utc);
+        await table.UpdateIAmAlive(entry);
+
+        var store = await GetStore(serviceId);
+        var aliveKey = MembershipKeys.AliveKey("test".ToNatsId(), MembershipKeys.EncodeAddr(silo));
+        await store.PutAsync(aliveKey, DateTime.UtcNow.AddYears(-1), NatsUtf8PrimitivesSerializer<DateTime>.Default);
+
+        entry.IAmAliveTime = entry.IAmAliveTime.AddMinutes(5);
+        await table.UpdateIAmAlive(entry);
+        var all = await table.ReadAll();
+        Assert.Equal(entry.IAmAliveTime, all.Members[0].Item1.IAmAliveTime);
     }
 
     [Fact]
@@ -312,6 +405,257 @@ public class MembershipTableShould : IClassFixture<NatsConnectionFixture>
         await foreach (var key in store.GetKeysAsync([blobPrefix]))
             keys.Add(key);
         Assert.Empty(keys);
+    }
+
+    [Fact]
+    public async Task CleanupRemovesDirectoryEntryWithMissingBlob()
+    {
+        var silo = MakeSilo(1001);
+        var serviceId = Guid.NewGuid().ToString("N");
+        var table = await CreateTable(silo, serviceId);
+        var v0 = await table.ReadAll();
+        await table.InsertRow(MakeEntry(silo, SiloStatus.Active), v0.Version);
+
+        var store = await GetStore(serviceId);
+        var cId = MembershipKeys.ClusterPrefix("test");
+        var blobPrefix = $"{MembershipKeys.SiloKeyPrefix(cId, MembershipKeys.EncodeAddr(silo))}.>";
+        await foreach (var key in store.GetKeysAsync([blobPrefix]))
+            await store.DeleteAsync(key);
+
+        await table.CleanupDefunctSiloEntries(DateTimeOffset.UtcNow.AddMinutes(1));
+
+        var v1 = await table.ReadAll();
+        Assert.True(await table.InsertRow(MakeEntry(silo, SiloStatus.Active), v1.Version));
+    }
+
+    [Fact]
+    public async Task CleanupKeepsFreshDirectoryEntryWithMissingBlob()
+    {
+        var silo = MakeSilo(1001);
+        var serviceId = Guid.NewGuid().ToString("N");
+        var table = await CreateTable(silo, serviceId);
+        var v0 = await table.ReadAll();
+        await table.InsertRow(MakeEntry(silo, SiloStatus.Active), v0.Version);
+
+        var store = await GetStore(serviceId);
+        var cId = MembershipKeys.ClusterPrefix("test");
+        var blobPrefix = $"{MembershipKeys.SiloKeyPrefix(cId, MembershipKeys.EncodeAddr(silo))}.>";
+        await foreach (var key in store.GetKeysAsync([blobPrefix]))
+            await store.DeleteAsync(key);
+
+        await table.CleanupDefunctSiloEntries(DateTimeOffset.UtcNow.AddMinutes(-1));
+
+        var v1 = await table.ReadAll();
+        Assert.False(await table.InsertRow(MakeEntry(silo, SiloStatus.Active), v1.Version));
+    }
+
+    private async Task<List<string>> KeysOf(string serviceId, SiloAddress silo)
+    {
+        var store = await GetStore(serviceId);
+        var prefix = $"{MembershipKeys.SiloKeyPrefix(MembershipKeys.ClusterPrefix("test"), MembershipKeys.EncodeAddr(silo))}.>";
+        var keys = new List<string>();
+        await foreach (var key in store.GetKeysAsync([prefix])) keys.Add(key);
+        return keys;
+    }
+
+    private async Task<NatsKVEntry<byte[]>> RawEntry(string serviceId, string key)
+    {
+        var store = await GetStore(serviceId);
+        var result = await store.TryGetEntryAsync<byte[]>(key);
+        Assert.True(result.Success, $"key {key} not found");
+        return result.Value;
+    }
+
+    private async Task<bool> Exists(string serviceId, string key) =>
+        (await (await GetStore(serviceId)).TryGetEntryAsync<byte[]>(key)).Success;
+
+    private async Task<bool> WaitUntilGone(string serviceId, string key, TimeSpan timeout)
+    {
+        var deadline = DateTime.UtcNow + timeout;
+        while (DateTime.UtcNow < deadline)
+        {
+            if (!await Exists(serviceId, key)) return true;
+            await Task.Delay(250);
+        }
+        return !await Exists(serviceId, key);
+    }
+
+    private sealed class FakeLifecycle: ISiloLifecycle
+    {
+        private readonly List<ILifecycleObserver> _observers = new();
+        public int HighestCompletedStage => 0;
+        public int LowestStoppedStage => 0;
+
+        public IDisposable Subscribe(string observerName, int stage, ILifecycleObserver observer)
+        {
+            _observers.Add(observer);
+            return new Nothing();
+        }
+
+        public async Task Start() { foreach (var o in _observers) await o.OnStart(CancellationToken.None); }
+        public async Task Stop() { foreach (var o in _observers) await o.OnStop(CancellationToken.None); }
+        private sealed class Nothing: IDisposable { public void Dispose() { } }
+    }
+
+    [Fact]
+    public async Task UpdateIAmAliveKeyExpiresAfterTtl()
+    {
+        var silo = MakeSilo(1001);
+        var serviceId = Guid.NewGuid().ToString("N");
+        var table = await CreateTable(silo, serviceId, o => o.AliveKeyTtl = TimeSpan.FromSeconds(1));
+        var v0 = await table.ReadAll();
+        await table.InsertRow(MakeEntry(silo, SiloStatus.Active), v0.Version);
+        await table.UpdateIAmAlive(MakeEntry(silo, SiloStatus.Active));
+
+        var aliveKey = MembershipKeys.AliveKey(MembershipKeys.ClusterPrefix("test"), MembershipKeys.EncodeAddr(silo));
+        Assert.True(await Exists(serviceId, aliveKey));
+        Assert.True(await WaitUntilGone(serviceId, aliveKey, TimeSpan.FromSeconds(15)));
+    }
+
+    [Fact]
+    public async Task UpdateIAmAliveLeavesDirectoryAndSiloBlobUntouched()
+    {
+        var silo = MakeSilo(1001);
+        var serviceId = Guid.NewGuid().ToString("N");
+        var table = await CreateTable(silo, serviceId);
+        var v0 = await table.ReadAll();
+        await table.InsertRow(MakeEntry(silo, SiloStatus.Active), v0.Version);
+        var etag = (await table.ReadAll()).Members[0].Item2;
+
+        var cId = MembershipKeys.ClusterPrefix("test");
+        var dirKey = MembershipKeys.DirectoryKey(cId);
+        var blobKey = MembershipKeys.SiloBlobKey(cId, MembershipKeys.EncodeAddr(silo), etag);
+        var dirBefore = await RawEntry(serviceId, dirKey);
+        var blobBefore = await RawEntry(serviceId, blobKey);
+
+        for (var i = 0; i < 3; i++) await table.UpdateIAmAlive(MakeEntry(silo, SiloStatus.Active));
+
+        Assert.Equal(dirBefore.Revision, (await RawEntry(serviceId, dirKey)).Revision);
+        Assert.Equal(blobBefore.Revision, (await RawEntry(serviceId, blobKey)).Revision);
+    }
+
+    [Fact]
+    public async Task NotStoreIAmAliveTimeInSiloBlob()
+    {
+        var silo = MakeSilo(1001);
+        var serviceId = Guid.NewGuid().ToString("N");
+        var table = await CreateTable(silo, serviceId);
+        var v0 = await table.ReadAll();
+        await table.InsertRow(MakeEntry(silo, SiloStatus.Active), v0.Version);
+        var etag = (await table.ReadAll()).Members[0].Item2;
+
+        var cId = MembershipKeys.ClusterPrefix("test");
+        var blobKey = MembershipKeys.SiloBlobKey(cId, MembershipKeys.EncodeAddr(silo), etag);
+        var json = System.Text.Encoding.UTF8.GetString((await RawEntry(serviceId, blobKey)).Value!);
+
+        Assert.DoesNotContain("IAmAlive", json, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("StartTime", json);
+    }
+
+    [Fact]
+    public async Task LeaveNoBlobBehindWhenInsertLosesDirectoryRace()
+    {
+        var silo1 = MakeSilo(1001);
+        var silo2 = MakeSilo(1002);
+        var serviceId = Guid.NewGuid().ToString("N");
+        var table = await CreateTable(silo1, serviceId);
+        var stale = (await table.ReadAll()).Version;
+        await table.InsertRow(MakeEntry(silo1, SiloStatus.Joining), stale);
+
+        Assert.False(await table.InsertRow(MakeEntry(silo2, SiloStatus.Joining), stale));
+
+        Assert.Empty(await KeysOf(serviceId, silo2));
+    }
+
+    [Fact]
+    public async Task LeaveNoExtraBlobBehindWhenInsertingDuplicate()
+    {
+        var silo = MakeSilo(1001);
+        var serviceId = Guid.NewGuid().ToString("N");
+        var table = await CreateTable(silo, serviceId);
+        await table.InsertRow(MakeEntry(silo, SiloStatus.Joining), (await table.ReadAll()).Version);
+
+        Assert.False(await table.InsertRow(MakeEntry(silo, SiloStatus.Joining), (await table.ReadAll()).Version));
+
+        Assert.Single(await KeysOf(serviceId, silo));
+    }
+
+    [Fact]
+    public async Task ExpireSiloBlobWhenNotRefreshed()
+    {
+        var silo = MakeSilo(1001);
+        var serviceId = Guid.NewGuid().ToString("N");
+        var table = await CreateTable(silo, serviceId, o => o.SiloEntryTtl = TimeSpan.FromSeconds(2));
+        await table.InsertRow(MakeEntry(silo, SiloStatus.Active), (await table.ReadAll()).Version);
+        var etag = (await table.ReadAll()).Members[0].Item2;
+
+        var blobKey = MembershipKeys.SiloBlobKey(
+            MembershipKeys.ClusterPrefix("test"), MembershipKeys.EncodeAddr(silo), etag);
+
+        Assert.True(await WaitUntilGone(serviceId, blobKey, TimeSpan.FromSeconds(15)));
+    }
+
+    [Fact]
+    public async Task KeepLocalSiloBlobAliveWithRefreshLoop()
+    {
+        var silo = MakeSilo(1001);
+        var serviceId = Guid.NewGuid().ToString("N");
+        var table = await CreateTable(silo, serviceId, o => {
+            o.SiloEntryTtl = TimeSpan.FromSeconds(3);
+            o.SiloEntryRefreshInterval = TimeSpan.FromSeconds(1);
+        });
+        var lifecycle = new FakeLifecycle();
+        table.Participate(lifecycle);
+        await lifecycle.Start();
+        try
+        {
+            await table.InsertRow(MakeEntry(silo, SiloStatus.Active), (await table.ReadAll()).Version);
+            var etag = (await table.ReadAll()).Members[0].Item2;
+            var blobKey = MembershipKeys.SiloBlobKey(
+                MembershipKeys.ClusterPrefix("test"), MembershipKeys.EncodeAddr(silo), etag);
+
+            await Task.Delay(TimeSpan.FromSeconds(7)); // more than twice the TTL
+
+            Assert.True(await Exists(serviceId, blobKey));
+            Assert.Single((await table.ReadAll()).Members);
+        }
+        finally
+        {
+            await lifecycle.Stop();
+        }
+    }
+
+    [Fact]
+    public async Task KeepRefreshingLocalSiloBlobAfterUpdateRow()
+    {
+        var silo = MakeSilo(1001);
+        var serviceId = Guid.NewGuid().ToString("N");
+        var table = await CreateTable(silo, serviceId, o => {
+            o.SiloEntryTtl = TimeSpan.FromSeconds(3);
+            o.SiloEntryRefreshInterval = TimeSpan.FromSeconds(1);
+        });
+        var lifecycle = new FakeLifecycle();
+        table.Participate(lifecycle);
+        await lifecycle.Start();
+        try
+        {
+            await table.InsertRow(MakeEntry(silo, SiloStatus.Joining), (await table.ReadAll()).Version);
+            for (var i = 0; i < 4; i++)
+            {
+                var snapshot = await table.ReadAll();
+                Assert.True(await table.UpdateRow(
+                    MakeEntry(silo, SiloStatus.Active), snapshot.Members[0].Item2, snapshot.Version));
+                await Task.Delay(700);
+            }
+
+            await Task.Delay(TimeSpan.FromSeconds(6)); // current blob must survive past its TTL
+
+            Assert.Single((await table.ReadAll()).Members);
+        }
+        finally
+        {
+            await lifecycle.Stop();
+        }
     }
 
     [Fact]

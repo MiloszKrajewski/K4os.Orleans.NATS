@@ -21,6 +21,7 @@ public class NatsGrainDirectoryOptionsValidator: IConfigurationValidator
         Positive(_options.JanitorInterval, nameof(_options.JanitorInterval));
         Positive(_options.SweepLeaseTtl, nameof(_options.SweepLeaseTtl));
         Positive(_options.DiscoveryLeaseTtl, nameof(_options.DiscoveryLeaseTtl));
+        Positive(_options.RegistryRefreshInterval, nameof(_options.RegistryRefreshInterval));
         Positive(_options.DiscoveryCooldown, nameof(_options.DiscoveryCooldown));
         Positive(_options.FullScanLeaseTtl, nameof(_options.FullScanLeaseTtl));
         Positive(_options.FullScanCooldown, nameof(_options.FullScanCooldown));

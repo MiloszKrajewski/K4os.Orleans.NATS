@@ -11,13 +11,8 @@ namespace K4os.Orleans.Clustering.NATS;
 
 /// <summary>Orleans membership table stored in NATS KV bucket.</summary>
 /// <remarks>Requires NATS Server 2.11+ (per-key TTL). Bucket keeps a single revision per key.</remarks>
-public class NatsMembershipTable : IMembershipTable, ILifecycleParticipant<ISiloLifecycle>, IDisposable
+public class NatsMembershipTable: IMembershipTable, ILifecycleParticipant<ISiloLifecycle>, IDisposable
 {
-    private static readonly NatsSystemJsonSerializer<MembershipDirectory> DirectorySerializer = new();
-    private static readonly NatsSystemJsonSerializer<MembershipSiloData> SiloSerializer = new();
-    private static readonly NatsUtf8PrimitivesSerializer<DateTime> TimestampSerializer =
-        NatsUtf8PrimitivesSerializer<DateTime>.Default;
-
     private readonly INatsKVContext _kvContext;
     private readonly string _serviceId;
     private readonly string _clusterId;
@@ -26,17 +21,27 @@ public class NatsMembershipTable : IMembershipTable, ILifecycleParticipant<ISilo
     private readonly string _bucketName;
     private readonly string _cId;
 
-    private INatsKVStore? _store;
-    private MembershipReader? _reader;
+    // REVIEW: store and reader used to be two separate fields set without a lock in EnsureStore, so two
+    // concurrent first calls could leave them pointing at different instances. Now they are one immutable
+    // pair, published at once under _initLock.
+    private sealed record Connection(INatsKVStore Store, MembershipReader Reader);
+
+    private const int MaxCleanupAttempts = 5;
+
+    private readonly SemaphoreSlim _initLock = new(1, 1);
+    private volatile Connection? _connection;
+
+    // REVIEW: was two sources (_cts for operations, _refreshCts for the refresh loop). Merged into one;
+    // consequence: Close() (ApplicationServices stage) now also cancels operations, so any table call made
+    // after that stage stopped throws OperationCanceledException. Check this against the silo shutdown order.
     private readonly CancellationTokenSource _cts = new();
-    private readonly CancellationTokenSource _refreshCts = new();
     private Task? _refreshTask;
+    private int _disposed;
 
     private readonly object _sync = new();
     private string? _myGuid;
     private MembershipSiloData? _myData;
     private ulong _myGuidRevision;
-    private ulong _myAliveRevision;
 
     /// <summary>Creates membership table.</summary>
     /// <param name="clusterOptions">Cluster options.</param>
@@ -64,8 +69,12 @@ public class NatsMembershipTable : IMembershipTable, ILifecycleParticipant<ISilo
         return new NatsKVContext(new NatsJSContext(new NatsConnection(opts)));
     }
 
-    private INatsKVStore Store => _store ?? throw new InvalidOperationException("Membership store not initialized");
-    private MembershipReader Reader => _reader ?? throw new InvalidOperationException("Membership store not initialized");
+    private Connection Current =>
+        _connection ?? throw new InvalidOperationException("Membership store not initialized");
+
+    private INatsKVStore Store => Current.Store;
+
+    private MembershipReader Reader => Current.Reader;
 
     /// <inheritdoc/>
     public void Participate(ISiloLifecycle lifecycle) =>
@@ -77,12 +86,12 @@ public class NatsMembershipTable : IMembershipTable, ILifecycleParticipant<ISilo
     private async Task Init(CancellationToken token = default)
     {
         await EnsureStore(token);
-        _refreshTask = Task.Run(RefreshLoop, _refreshCts.Token);
+        _refreshTask = Task.Run(RefreshLoop, _cts.Token);
     }
 
     private async Task Close(CancellationToken token = default)
     {
-        await _refreshCts.CancelAsync();
+        await _cts.CancelAsync();
         if (_refreshTask is null) return;
 
         try
@@ -98,16 +107,25 @@ public class NatsMembershipTable : IMembershipTable, ILifecycleParticipant<ISilo
     /// <summary>Stops background refresh.</summary>
     public void Dispose()
     {
-        _refreshCts.Cancel();
+        // DI may call this once per registration (same instance is registered under several service types)
+        if (Interlocked.Exchange(ref _disposed, 1) != 0) return;
         _cts.Cancel();
+        _cts.Dispose();
     }
 
     private async Task EnsureStore(CancellationToken token = default)
     {
-        if (_store is not null) return;
+        if (_connection is not null) return;
+
+        await _initLock.WaitAsync(token);
+        try { _connection ??= await CreateConnection(token); }
+        finally { _initLock.Release(); }
+    }
+
+    private async Task<Connection> CreateConnection(CancellationToken token)
+    {
         var store = await CreateStore(token);
-        _reader = new MembershipReader(store, _cId);
-        _store = store;
+        return new Connection(store, new MembershipReader(store, _cId));
     }
 
     private async Task<INatsKVStore> CreateStore(CancellationToken token = default)
@@ -129,7 +147,7 @@ public class NatsMembershipTable : IMembershipTable, ILifecycleParticipant<ISilo
 
     private async Task RefreshLoop()
     {
-        var token = _refreshCts.Token;
+        var token = _cts.Token;
         try
         {
             while (!token.IsCancellationRequested)
@@ -143,26 +161,16 @@ public class NatsMembershipTable : IMembershipTable, ILifecycleParticipant<ISilo
 
     private async Task TryRefreshMyBlob(CancellationToken token)
     {
-        string? myGuid;
-        MembershipSiloData? myData;
-        ulong myGuidRevision;
-
-        lock (_sync)
-        {
-            myGuid = _myGuid;
-            myData = _myData;
-            myGuidRevision = _myGuidRevision;
-        }
-
+        // REVIEW: S4 bug was here: this snapshot can go stale during the network call below (see UpdateMyRevision)
+        var (myGuid, myData, myRevision) = GetMySiloState();
         if (myGuid is null || myData is null) return;
 
         var encodedAddr = MembershipKeys.EncodeAddr(_localSiloDetails.SiloAddress);
         var blobKey = MembershipKeys.SiloBlobKey(_cId, encodedAddr, myGuid);
         var result = await Store.TryUpdateAsync(
-            blobKey, myData, myGuidRevision, _options.SiloEntryTtl, SiloSerializer, token);
+            blobKey, myData, myRevision, _options.SiloEntryTtl, MembershipSerializers.Silo, token);
 
-        if (result.Success)
-            lock (_sync) { _myGuidRevision = result.Value; }
+        if (result.Success) UpdateMyRevision(myGuid, result.Value);
     }
 
     /// <inheritdoc/>
@@ -176,7 +184,7 @@ public class NatsMembershipTable : IMembershipTable, ILifecycleParticipant<ISilo
 
         var dirKey = MembershipKeys.DirectoryKey(_cId);
         var initial = new MembershipDirectory(0, []);
-        await Store.TryCreateAsync(dirKey, initial, DirectorySerializer, token);
+        await Store.TryCreateAsync(dirKey, initial, MembershipSerializers.Directory, token);
     }
 
     private Task<(MembershipDirectory dir, ulong revision)> ReadDirectory(CancellationToken token) =>
@@ -204,37 +212,16 @@ public class NatsMembershipTable : IMembershipTable, ILifecycleParticipant<ISilo
         var token = _cts.Token;
         await EnsureStore(token);
 
-        var newGuid = Url64.EncodeGuid(Guid.NewGuid());
-        var encodedAddr = MembershipKeys.EncodeAddr(entry.SiloAddress);
-        var blobKey = MembershipKeys.SiloBlobKey(_cId, encodedAddr, newGuid);
-        var siloData = MembershipConverter.ToSiloData(entry);
+        var blob = await TryWriteNewBlob(entry, token);
+        if (blob is null) return false;
 
-        var blobResult = await Store.TryCreateAsync(blobKey, siloData, _options.SiloEntryTtl, SiloSerializer, token);
-        if (!blobResult.Success) return false;
-
-        var expectedRevision = ParseRevision(tableVersion.VersionEtag);
-        var (dir, revision) = await ReadDirectory(token);
-        var siloAddrStr = entry.SiloAddress.ToParsableString();
-
-        if (revision != expectedRevision || dir.Silos.Any(s => s.SiloAddress == siloAddrStr))
+        if (!await TryAddToDirectory(entry, blob, tableVersion, token))
         {
-            await TryDeleteKey(blobKey, token);
+            await TryDeleteKey(blob.Key, token);
             return false;
         }
 
-        var newSilos = new List<DirectoryEntry>(dir.Silos) { new(siloAddrStr, newGuid) };
-        var newDir = new MembershipDirectory(dir.Version + 1, newSilos);
-        var dirResult = await TryUpdateDirectory(newDir, revision, token);
-
-        if (!dirResult.HasValue)
-        {
-            await TryDeleteKey(blobKey, token);
-            return false;
-        }
-
-        if (entry.SiloAddress.Equals(_localSiloDetails.SiloAddress))
-            SetMySiloState(newGuid, siloData, blobResult.Value);
-
+        RememberIfLocal(entry, blob);
         return true;
     }
 
@@ -244,63 +231,84 @@ public class NatsMembershipTable : IMembershipTable, ILifecycleParticipant<ISilo
         var token = _cts.Token;
         await EnsureStore(token);
 
-        var expectedRevision = ParseRevision(tableVersion.VersionEtag);
         var (dir, revision) = await ReadDirectory(token);
+        if (!IsExpectedRevision(revision, tableVersion)) return false;
 
-        if (revision != expectedRevision) return false;
-
-        var siloAddrStr = entry.SiloAddress.ToParsableString();
-        var existing = dir.Silos.FirstOrDefault(s => s.SiloAddress == siloAddrStr);
+        var siloAddress = entry.SiloAddress.ToParsableString();
+        var existing = FindSilo(dir, siloAddress);
         if (existing is null || existing.EntryKey != etag) return false;
 
-        var newGuid = Url64.EncodeGuid(Guid.NewGuid());
-        var encodedAddr = MembershipKeys.EncodeAddr(entry.SiloAddress);
-        var newBlobKey = MembershipKeys.SiloBlobKey(_cId, encodedAddr, newGuid);
-        var oldBlobKey = MembershipKeys.SiloBlobKey(_cId, encodedAddr, existing.EntryKey);
-        var siloData = MembershipConverter.ToSiloData(entry);
+        var blob = await TryWriteNewBlob(entry, token);
+        if (blob is null) return false;
 
-        var blobResult = await Store.TryCreateAsync(newBlobKey, siloData, _options.SiloEntryTtl, SiloSerializer, token);
-        if (!blobResult.Success)
+        var silos = ReplaceSilo(dir, siloAddress, blob.Guid);
+        if (!await TryCommitDirectory(dir, silos, revision, token))
         {
-            await TryDeleteKey(newBlobKey, token);
+            await TryDeleteKey(blob.Key, token);
             return false;
         }
 
-        var newSilos = dir.Silos
-            .Select(s => s.SiloAddress == siloAddrStr ? new DirectoryEntry(siloAddrStr, newGuid) : s)
-            .ToList();
-        var newDir = new MembershipDirectory(dir.Version + 1, newSilos);
-        var dirResult = await TryUpdateDirectory(newDir, revision, token);
-
-        if (!dirResult.HasValue)
-        {
-            await TryDeleteKey(newBlobKey, token);
-            return false;
-        }
-
-        _ = TryDeleteKey(oldBlobKey, token);
-
-        if (entry.SiloAddress.Equals(_localSiloDetails.SiloAddress))
-            SetMySiloState(newGuid, siloData, blobResult.Value);
-
+        _ = ExpireSiloBlob(SiloBlobKeyOf(entry.SiloAddress, existing.EntryKey), token);
+        RememberIfLocal(entry, blob);
         return true;
+    }
+
+    private async Task<bool> TryAddToDirectory(
+        MembershipEntry entry, NewBlob blob, TableVersion tableVersion, CancellationToken token)
+    {
+        var (dir, revision) = await ReadDirectory(token);
+        var siloAddress = entry.SiloAddress.ToParsableString();
+        if (!IsExpectedRevision(revision, tableVersion) || FindSilo(dir, siloAddress) is not null) return false;
+
+        var silos = new List<DirectoryEntry>(dir.Silos) { new(siloAddress, blob.Guid, DateTime.UtcNow) };
+        return await TryCommitDirectory(dir, silos, revision, token);
+    }
+
+    private async Task<NewBlob?> TryWriteNewBlob(MembershipEntry entry, CancellationToken token)
+    {
+        var guid = Url64.EncodeGuid(Guid.NewGuid());
+        var key = SiloBlobKeyOf(entry.SiloAddress, guid);
+        var data = MembershipConverter.ToSiloData(entry);
+        var result = await Store.TryCreateAsync(key, data, _options.SiloEntryTtl, MembershipSerializers.Silo, token);
+        return result.Success ? new NewBlob(guid, key, data, result.Value) : null;
+    }
+
+    private async Task<bool> TryCommitDirectory(
+        MembershipDirectory dir, List<DirectoryEntry> silos, ulong revision, CancellationToken token)
+    {
+        var newDir = new MembershipDirectory(dir.Version + 1, silos);
+        return (await TryUpdateDirectory(newDir, revision, token)).HasValue;
+    }
+
+    private string SiloBlobKeyOf(SiloAddress address, string guid) =>
+        MembershipKeys.SiloBlobKey(_cId, MembershipKeys.EncodeAddr(address), guid);
+
+    private static bool IsExpectedRevision(ulong revision, TableVersion tableVersion) =>
+        revision == ParseRevision(tableVersion.VersionEtag);
+
+    private static DirectoryEntry? FindSilo(MembershipDirectory dir, string siloAddress) =>
+        dir.Silos.FirstOrDefault(s => s.SiloAddress == siloAddress);
+
+    private static List<DirectoryEntry> ReplaceSilo(MembershipDirectory dir, string siloAddress, string guid) =>
+        dir.Silos
+            .Select(s => s.SiloAddress == siloAddress ? new DirectoryEntry(siloAddress, guid, DateTime.UtcNow) : s)
+            .ToList();
+
+    private void RememberIfLocal(MembershipEntry entry, NewBlob blob)
+    {
+        if (entry.SiloAddress.Equals(_localSiloDetails.SiloAddress))
+            SetMySiloState(blob.Guid, blob.Data, blob.Revision);
     }
 
     /// <inheritdoc/>
     public async Task UpdateIAmAlive(MembershipEntry entry)
     {
         var token = _cts.Token;
+        // REVIEW: UpdateIAmAlive used to skip this; it threw "Membership store not initialized" when called before Init.
+        await EnsureStore(token);
         var encodedAddr = MembershipKeys.EncodeAddr(_localSiloDetails.SiloAddress);
         var aliveKey = MembershipKeys.AliveKey(_cId, encodedAddr);
-        var timestamp = entry.IAmAliveTime;
-
-        NatsResult<ulong> result;
-        if (_myAliveRevision == 0)
-            result = await Store.TryCreateAsync(aliveKey, timestamp, _options.AliveKeyTtl, TimestampSerializer, token);
-        else
-            result = await Store.TryUpdateAsync(aliveKey, timestamp, _myAliveRevision, _options.AliveKeyTtl, TimestampSerializer, token);
-
-        if (result.Success) _myAliveRevision = result.Value;
+        await PutWithTtl(aliveKey, entry.IAmAliveTime, _options.AliveKeyTtl, token);
     }
 
     /// <inheritdoc/>
@@ -309,7 +317,7 @@ public class NatsMembershipTable : IMembershipTable, ILifecycleParticipant<ISilo
         var token = _cts.Token;
         await EnsureStore(token);
 
-        for (var attempt = 0; attempt < 5; attempt++)
+        for (var attempt = 0; attempt < MaxCleanupAttempts; attempt++)
         {
             var (dir, revision) = await ReadDirectory(token);
             var siloInfos = await FetchSiloInfos(dir, token);
@@ -331,6 +339,10 @@ public class NatsMembershipTable : IMembershipTable, ILifecycleParticipant<ISilo
 
             return;
         }
+
+        // REVIEW: new behavior: used to return silently after 5 conflicting attempts; now throws (spec updated).
+        throw new InvalidOperationException(
+            $"Could not clean up defunct silo entries: directory kept changing ({MaxCleanupAttempts} attempts)");
     }
 
     private async Task<List<(string SiloAddress, SiloStatus Status, DateTime EffectiveAliveTime)>>
@@ -338,24 +350,27 @@ public class NatsMembershipTable : IMembershipTable, ILifecycleParticipant<ISilo
     {
         var tasks = dir.Silos.Select(s => FetchSiloInfo(s, token)).ToArray();
         var results = await Task.WhenAll(tasks);
-        return results.Where(r => r.HasValue).Select(r => r!.Value).ToList();
+        return results.ToList();
     }
 
-    private async Task<(string SiloAddress, SiloStatus Status, DateTime EffectiveAliveTime)?>
+    private async Task<(string SiloAddress, SiloStatus Status, DateTime EffectiveAliveTime)>
         FetchSiloInfo(DirectoryEntry entry, CancellationToken token)
     {
         var encodedAddr = entry.SiloAddress.ToNatsId();
-        var blobTask = TryGetSiloBlob(encodedAddr, entry.EntryKey, token);
-        var aliveTask = TryGetAliveTime(encodedAddr, token);
+        // REVIEW: private wrappers TryGetSiloBlob/TryGetAliveTime (pure delegation to Reader) were removed.
+        var blobTask = Reader.TryGetSiloBlob(encodedAddr, entry.EntryKey, token);
+        var aliveTask = Reader.TryGetAliveTime(encodedAddr, token);
         await Task.WhenAll(blobTask, aliveTask);
 
+        // missing blob (expired or never completed) means silo is gone: treat it as dead since creation
         var blob = await blobTask;
-        if (blob is null) return null;
+        var status = blob is null ? SiloStatus.Dead : (SiloStatus)blob.Status;
+        var startTime = blob?.StartTime ?? entry.CreatedAt;
 
         var aliveTime = await aliveTask;
-        var baseTime = aliveTime ?? blob.StartTime;
-        var effectiveAliveTime = baseTime > blob.StartTime ? baseTime : blob.StartTime;
-        return (entry.SiloAddress, (SiloStatus)blob.Status, effectiveAliveTime);
+        var baseTime = aliveTime ?? startTime;
+        var effectiveAliveTime = baseTime > startTime ? baseTime : startTime;
+        return (entry.SiloAddress, status, effectiveAliveTime);
     }
 
     private static bool IsDefunct(
@@ -392,19 +407,37 @@ public class NatsMembershipTable : IMembershipTable, ILifecycleParticipant<ISilo
             await TryDeleteKey(key, token);
     }
 
-    private Task<MembershipSiloData?> TryGetSiloBlob(
-        string encodedAddr, string entryKey, CancellationToken token) =>
-        Reader.TryGetSiloBlob(encodedAddr, entryKey, token);
-
-    private Task<DateTime?> TryGetAliveTime(string encodedAddr, CancellationToken token) =>
-        Reader.TryGetAliveTime(encodedAddr, token);
-
     private async Task<ulong?> TryUpdateDirectory(
         MembershipDirectory newDir, ulong revision, CancellationToken token)
     {
         var key = MembershipKeys.DirectoryKey(_cId);
-        var result = await Store.TryUpdateAsync(key, newDir, revision, DirectorySerializer, token);
+        var result = await Store.TryUpdateAsync(key, newDir, revision, MembershipSerializers.Directory, token);
         return result.Success ? result.Value : null;
+    }
+
+    // Unconditional write (last writer wins) with per-key TTL: KV API offers TTL only on create/update,
+    // so this publishes straight to the KV subject with the Nats-TTL header and no revision check.
+    private async Task PutWithTtl(string key, DateTime value, TimeSpan ttl, CancellationToken token)
+    {
+        var headers = new NatsHeaders { ["Nats-TTL"] = ToTtlString(ttl) };
+        await Store.JetStreamContext.PublishAsync(
+            $"$KV.{_bucketName}.{key}", value, MembershipSerializers.Timestamp, headers: headers, cancellationToken: token);
+    }
+
+    // NATS minimum per-message TTL is 1 second
+    private static string ToTtlString(TimeSpan ttl) =>
+        $"{Math.Max(1L, (long)Math.Ceiling(ttl.TotalSeconds))}s";
+
+    /// <summary>
+    /// Replaced blob is not deleted immediately: readers holding a stale directory may still be about to read it.
+    /// Instead its TTL is shortened to the refresh interval: a blob not refreshed for that long is not current anyway.
+    /// </summary>
+    private async Task ExpireSiloBlob(string key, CancellationToken token)
+    {
+        var current = await Store.TryGetEntryAsync(key, 0, MembershipSerializers.Silo, token);
+        if (!current.Success || current.Value.Value is null) return;
+        await Store.TryUpdateAsync(
+            key, current.Value.Value, current.Value.Revision, _options.SiloEntryRefreshInterval, MembershipSerializers.Silo, token);
     }
 
     private async Task TryDeleteKey(string key, CancellationToken token)
@@ -422,6 +455,25 @@ public class NatsMembershipTable : IMembershipTable, ILifecycleParticipant<ISilo
         }
     }
 
+    private (string? Guid, MembershipSiloData? Data, ulong Revision) GetMySiloState()
+    {
+        lock (_sync) return (_myGuid, _myData, _myGuidRevision);
+    }
+
+    private void UpdateMyRevision(string guid, ulong revision)
+    {
+        lock (_sync)
+        {
+            // REVIEW: refresh loop reads state, does a network call, then writes the revision back. If UpdateRow
+            // replaced the blob meanwhile (new guid), the old code overwrote the NEW blob's revision with the
+            // OLD blob's, so every later refresh failed its CAS and the live silo's blob would expire.
+            // Now the revision is stored only when the guid is still the current one.
+            if (_myGuid == guid) _myGuidRevision = revision;
+        }
+    }
+
     private static ulong ParseRevision(string? etag) =>
         ulong.TryParse(etag, out var revision) ? revision : 0;
+
+    private sealed record NewBlob(string Guid, string Key, MembershipSiloData Data, ulong Revision);
 }

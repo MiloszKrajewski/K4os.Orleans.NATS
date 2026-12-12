@@ -20,6 +20,12 @@ public class NatsGrainDirectoryOptions
     /// <summary>How often the janitor looks for work (randomized by +/-20%).</summary>
     public TimeSpan JanitorInterval { get; set; } = TimeSpan.FromMinutes(1);
 
+    /// <summary>
+    /// How long a silo remembers that its registry entry exists, before it checks (and restores) it again.
+    /// Rarely needs changing.
+    /// </summary>
+    public TimeSpan RegistryRefreshInterval { get; set; } = TimeSpan.FromHours(1);
+
     /// <summary>Time after which abandoned sweep of a single dead silo can be taken over by another silo.</summary>
     public TimeSpan SweepLeaseTtl { get; set; } = TimeSpan.FromMinutes(5);
 

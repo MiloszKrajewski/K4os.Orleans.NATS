@@ -92,7 +92,7 @@ internal class DirectoryStore
     // generic
 
     public async Task<bool> Exists(string key, CancellationToken token) =>
-        (await Store.TryGetEntryAsync<DateTime>(key, 0, MarkerSerializer, token)).Success;
+        (await Store.TryGetEntryAsync(key, 0, MarkerSerializer, token)).Success;
 
     /// <summary>
     /// Deletes key. Missing key is not an error. Returns <c>false</c> (nothing deleted)
@@ -102,7 +102,7 @@ internal class DirectoryStore
     {
         var options = new NatsKVDeleteOpts { Revision = revision };
         var result = await Store.TryDeleteAsync(key, options, token);
-        return result.Success ? true : result.Error is NatsKVWrongLastRevisionException ? false : throw result.Error;
+        return result.Success || (result.Error is NatsKVWrongLastRevisionException ? false : throw result.Error);
     }
 
     public Task<bool> Delete(string key, CancellationToken token) => Delete(key, 0, token);

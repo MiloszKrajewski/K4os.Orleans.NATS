@@ -1,6 +1,4 @@
-﻿using K4os.Orleans.NATS;
-
-namespace K4os.Orleans.Clustering.NATS.Internal;
+namespace K4os.Orleans.NATS;
 
 internal class StoreLockHandle: IAsyncDisposable, IDisposable
 {

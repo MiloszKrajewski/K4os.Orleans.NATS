@@ -1,5 +1,4 @@
-﻿using System.Diagnostics;
-using K4os.Orleans.Clustering.NATS.Internal;
+using System.Diagnostics;
 using NATS.Client.KeyValueStore;
 using NATS.Net;
 using Xunit;
