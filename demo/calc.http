@@ -62,5 +62,6 @@ Content-Type: application/json
 POST {{host}}/calc/zero/div
 
 ### Server-sent events of calculator "a" (keep open, run pushes from another tab)
+# use `curl -N http://localhost:8080/calc/a/events` to see the events in a terminal window
 GET {{host}}/calc/{{key}}/events
 Accept: text/event-stream

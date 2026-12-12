@@ -37,7 +37,6 @@ public class CalculatorGrain: Grain, ICalculatorGrain
     public Task<CalcResponse> Push(decimal value) =>
         Commit("push", [..Stack, value], value);
 
-
     public Task<CalcResponse> Pop()
     {
         var top = RequireTop();

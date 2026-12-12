@@ -4,6 +4,9 @@ using Calc.Api;
 using Calc.Contracts;
 using Calc.Silo;
 using Demo.Configuration;
+using System.Net.Http.Json;
+using Microsoft.AspNetCore.Hosting;
+using Microsoft.AspNetCore.Mvc.Testing;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
@@ -140,6 +143,43 @@ public class NatsClusterShould: IAsyncLifetime
             async () => (await Gateways()).Any(g => g.Contains(port) && !before.Contains(g)),
             async () => "no gateway on restarted silo port: " + string.Join(", ", await Gateways()));
         Assert.Equal([1m], (await Retry(() => client.GetGrain<ICalculatorGrain>("x").Peek())).Stack);
+    }
+
+    private class ApiFactory(Uri nats, string clusterId): WebApplicationFactory<ApiMarker>
+    {
+        protected override void ConfigureWebHost(IWebHostBuilder builder) => builder
+            .UseSetting("Client:Nats:Url", nats.ToString())
+            .UseSetting("Client:Cluster:ClusterId", clusterId)
+            .UseSetting("Client:Cluster:ServiceId", "calc");
+    }
+
+    [Fact]
+    public async Task StreamEventsOverServerSentEvents()
+    {
+        await StartSilo(NewPorts());
+        await using var api = new ApiFactory(NatsUrl, _clusterId);
+        using var http = api.CreateClient();
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+
+        using var response = await http.GetAsync(
+            "/calc/sse/events", HttpCompletionOption.ResponseHeadersRead, cts.Token);
+        Assert.Equal("text/event-stream", response.Content.Headers.ContentType?.MediaType);
+        using var reader = new StreamReader(await response.Content.ReadAsStreamAsync(cts.Token));
+
+        var received = ReadEventData(reader, cts.Token);
+        while (!received.IsCompleted) // push until subscription is live, there is no "ready" signal
+        {
+            await http.PostAsJsonAsync("/calc/sse/push", 5, cts.Token);
+            await Task.WhenAny(received, Task.Delay(500, cts.Token));
+        }
+        Assert.Contains("\"operation\":\"push\"", await received);
+    }
+
+    private static async Task<string> ReadEventData(StreamReader reader, CancellationToken token)
+    {
+        while (await reader.ReadLineAsync(token) is { } line)
+            if (line.StartsWith("data:")) return line;
+        throw new EndOfStreamException("no event received");
     }
 
     private static async Task<T> Retry<T>(Func<Task<T>> call)

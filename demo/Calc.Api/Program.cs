@@ -29,7 +29,10 @@ calc.MapPost("/div", (string key, IGrainFactory grains) =>
     CalcCalls.Run(() => grains.GetGrain<ICalculatorGrain>(key).Div()));
 calc.MapPost("/copy/{otherKey}", (string key, string otherKey, IGrainFactory grains) =>
     CalcCalls.Run(() => grains.GetGrain<ICalculatorGrain>(key).Copy(otherKey)));
-calc.MapGet("/events", (string key, IClusterClient client, CancellationToken ct) =>
-    TypedResults.ServerSentEvents(CalcEvents.Observe(client, key, ct), "calc"));
+calc.MapGet("/events", (string key, IClusterClient client, HttpContext http, CancellationToken ct) =>
+    CalcEvents.Stream(client, key, http.Response, ct));
 
 app.Run();
+
+/// <summary>Entry point marker for integration tests (both demo hosts use top-level <c>Program</c>).</summary>
+public sealed class ApiMarker;
