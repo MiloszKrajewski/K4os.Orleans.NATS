@@ -16,7 +16,7 @@ namespace K4os.Orleans.GrainDirectory.NATS;
 /// Requires NATS Server 2.11+ (per-key TTL used by leases). Grain entries never expire:
 /// entries of dead silos are removed by a background janitor.
 /// </remarks>
-public class NatsGrainDirectory: IGrainDirectory, ILifecycleParticipant<ISiloLifecycle>, IDisposable
+public partial class NatsGrainDirectory: IGrainDirectory, ILifecycleParticipant<ISiloLifecycle>, IDisposable
 {
     private readonly string _name;
     private readonly string _serviceId;
@@ -26,12 +26,12 @@ public class NatsGrainDirectory: IGrainDirectory, ILifecycleParticipant<ISiloLif
     private readonly INatsKVContext _kvContext;
     private readonly string _bucketName;
     private readonly CancellationTokenSource _cts = new();
-    private readonly CancellationTokenSource _janitorCts = new();
     private readonly SemaphoreSlim _init = new(1, 1);
 
     private DirectoryStore? _store;
     private DirectoryOperations? _operations;
-    private Task? _janitorLoop;
+    // REVIEW: _janitorCts and _janitorLoop replaced by one Supervisor (restarts the janitor loop with a log)
+    private Supervisor? _janitor;
 
     /// <summary>Creates grain directory.</summary>
     /// <param name="name">Provider name.</param>
@@ -109,39 +109,35 @@ public class NatsGrainDirectory: IGrainDirectory, ILifecycleParticipant<ISiloLif
         await Operations();
         if (_options.DisableJanitor) return;
         var janitor = new DirectoryJanitor(_store!, _options, GetSiloStatus, _logger);
-        _janitorLoop = Task.Run(() => JanitorLoop(janitor));
+        _janitor = Supervisor.Create(OnJanitorRestart, JanitorLoop, janitor, _cts.Token).Start();
     }
 
     private SiloStatus GetSiloStatus(SiloAddress silo) =>
         _membership.CurrentSnapshot.GetSiloStatus(silo);
 
-    private async Task JanitorLoop(DirectoryJanitor janitor)
+    private async Task JanitorLoop(CancellationToken token, DirectoryJanitor janitor)
     {
-        var token = _janitorCts.Token;
-        try
+        while (!token.IsCancellationRequested)
         {
-            while (!token.IsCancellationRequested)
-            {
-                await Task.Delay(Jittered(_options.JanitorInterval), token);
-                await janitor.Tick(token);
-            }
+            await Task.Delay(Jittered(_options.JanitorInterval), token);
+            await janitor.Tick(token);
         }
-        catch (OperationCanceledException) when (token.IsCancellationRequested) { }
     }
+
+    private void OnJanitorRestart(Exception error) => LogJanitorLoopRestarted(error);
 
     private static TimeSpan Jittered(TimeSpan interval) =>
         interval * (0.8 + Random.Shared.NextDouble() * 0.4);
 
     private async Task StopJanitor(CancellationToken token)
     {
-        await _janitorCts.CancelAsync();
-        if (_janitorLoop is { } loop) await loop.WaitAsync(token).ConfigureAwait(false);
+        if (_janitor is { } janitor) await janitor.StopAsync().WaitAsync(token).ConfigureAwait(false);
     }
 
     /// <inheritdoc />
     public void Dispose()
     {
-        _janitorCts.Cancel();
+        _janitor?.Dispose();
         _cts.Cancel();
     }
 }

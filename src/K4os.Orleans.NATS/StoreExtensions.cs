@@ -21,7 +21,8 @@ internal static class StoreExtensions
         INatsSerialize<T>? serializer, CancellationToken token)
     {
         var headers = new NatsHeaders { { ExpectedLastSubjectSequenceHeader, revision.ToString() } };
-        if (ttl > TimeSpan.Zero) headers.Add(TtlHeader, $"{(int) ttl.TotalSeconds}s");
+        // REVIEW: was `(int) ttl.TotalSeconds` (truncates, sub-second TTL became "0s"); now shared ToTtlString
+        if (ttl > TimeSpan.Zero) headers.Add(TtlHeader, ToTtlString(ttl));
 
         var subject = $"$KV.{store.Bucket}.{key}";
         var published = await store.JetStreamContext.TryPublishAsync(
@@ -29,14 +30,30 @@ internal static class StoreExtensions
         return published.Success ? ToRevision(published.Value) : published.Error;
     }
 
+    // REVIEW: moved here from NatsMembershipTable.PutWithTtl. Unconditional write (last writer wins) with per-key TTL:
+    // KV API offers TTL only on create/update, so this publishes straight to the KV subject with the Nats-TTL
+    // header and no revision check. Uses store.Bucket instead of the table's own _bucketName.
+    public static async ValueTask PutAsync<T>(
+        this INatsKVStore store, string key, T value, TimeSpan ttl,
+        INatsSerialize<T>? serializer, CancellationToken token)
+    {
+        var headers = new NatsHeaders { { TtlHeader, ToTtlString(ttl) } };
+        await store.JetStreamContext.PublishAsync(
+            $"$KV.{store.Bucket}.{key}", value, serializer, headers: headers, cancellationToken: token);
+    }
+
+    // NATS minimum per-message TTL is 1 second
+    private static string ToTtlString(TimeSpan ttl) =>
+        $"{Math.Max(1L, (long) Math.Ceiling(ttl.TotalSeconds))}s";
+
     private static NatsResult<ulong> ToRevision(PubAckResponse ack) =>
         ack.Error is { } error ? ToException(error) :
         ack.Duplicate ? new NatsJSDuplicateMessageException(ack.Seq) : 
         ack.Seq;
 
     private static Exception ToException(ApiError error) =>
-        error.Code == 400 && error.ErrCode is 10071 or 10164 
-            && error.Description?.StartsWith("wrong last sequence", StringComparison.OrdinalIgnoreCase) == true
+        error is { Code: 400, ErrCode: 10071 or 10164 }
+        && error.Description?.StartsWith("wrong last sequence", StringComparison.OrdinalIgnoreCase) == true
             ? new NatsKVWrongLastRevisionException(error)
             : new NatsJSApiException(error);
 }

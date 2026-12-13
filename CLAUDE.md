@@ -13,7 +13,7 @@ dotnet build src/K4os.Orleans.NATS.sln
 dotnet test src/K4os.Orleans.NATS.sln
 
 # Single test class
-dotnet test src/K4os.Orleans.NATS.Tests --filter "FullyQualifiedName~DistributedLockShould"
+dotnet test src/K4os.Orleans.NATS.Tests --filter "FullyQualifiedName~MembershipTableShould"
 ```
 
 Tests spin up a real NATS server via **Testcontainers** (Docker required). No mocking of the NATS connection.
@@ -44,8 +44,6 @@ Each project is an independent Orleans provider backed by NATS:
 | `K4os.Orleans.NATS.Tests` | Tests | xUnit integration tests |
 | `demo/` | Demo | Docker compose demo: 3 silos, scalable API, Envoy, all on NATS (own `Demo.sln`, outside the main solution) |
 
-`vPrev1`, `vPrev2`, `vPrev3` subdirectories in Clustering are previous iterations kept for reference.
-
 ## Key Architectural Patterns
 
 ### NATS ID encoding
@@ -61,9 +59,6 @@ NATS KV uses revision numbers natively. These map directly to Orleans ETags (sto
 
 ### `ValueStream<T>`
 A thread-safe cache for a single NATS KV entry that is being watched. Holds the latest `Value`, `Revision`, and `Timestamp`. Entries older than 15 seconds are treated as stale. Used by Clustering to cache the membership table and per-silo heartbeats without re-reading NATS on every Orleans call.
-
-### `StoreLock` (Core)
-Implements a distributed lock on top of NATS KV TTL entries. Acquires by `TryCreate`, waits by watching the key, renews via `TryUpdate` at 1/3 of TTL interval.
 
 ### Serialization
 - Primitives: `NatsUtf8PrimitivesSerializer<T>` (NATS built-in)
